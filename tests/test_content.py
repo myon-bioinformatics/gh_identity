@@ -3,6 +3,7 @@
 Sections (each was one file; `-k` selects inside them): issue_search, content, content_snapshot_cli, html_content, html_page_patterns, browser_dom, simple_site_dom, global_site_dom, chat_surface_dom.
 """
 
+import hashlib
 import importlib.util
 from pathlib import Path
 from unittest.mock import patch
@@ -582,8 +583,14 @@ def test_html_roundtrip_through_other_projects_modules(tmp_path, capsys):
     markdown, web = _roundtrip_modules(tmp_path)
     out = g.html_roundtrip(markdown, web)
     assert out["ok"] is True and [c["case"] for c in out["cases"]] == list(g.HTML_ROUNDTRIP_CASES)
-    assert all(c["web_ui_wrapper_match"] is True for c in out["cases"]) and len(out["web_ui_sha256"]) == 64
-    assert g.html_roundtrip(markdown)["cases"][0]["web_ui_wrapper_match"] is None
+    assert all(c["web_ui_wrapper_match"] is True for c in out["cases"])
+    for field, path in (("markdown_sha256", markdown), ("web_ui_sha256", web)):
+        with path.open("rb") as source:
+            assert out[field] == hashlib.file_digest(source, "sha256").hexdigest()
+    without_web = g.html_roundtrip(markdown)
+    assert without_web["web_ui_sha256"] is None
+    assert without_web["markdown_sha256"] == out["markdown_sha256"]
+    assert without_web["cases"][0]["web_ui_wrapper_match"] is None
     (tmp_path / "drift").mkdir()
     drifting, _ = _roundtrip_modules(tmp_path / "drift", drift_code=True)
     failed = g.html_roundtrip(drifting)
