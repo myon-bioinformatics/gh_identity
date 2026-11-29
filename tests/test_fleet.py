@@ -97,7 +97,7 @@ class TestCIPythonSetup(unittest.TestCase):
         self.assertEqual(project["project"]["dependencies"], [])
         self.assertIsNot(project["tool"]["uv"].get("package"), False)
         self.assertEqual(project["tool"]["uv"]["dependency-groups"]["dev"]["requires-python"], ">=3.11")
-        expected = ["3.11", "3.12", "3.13", "3.14", "3.x"]
+        expected = ["3.x"]
         for path, job, selector in (
             (".github/workflows/ci.yml", "test", "python-version"),
         ):
