@@ -21,8 +21,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Compare Python 3.15 and 3.12 results
-        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@main
+      - name: Compare Python 3.15 results with older supported versions
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@88260920e95c9f4a27f98c165a67969b0a67a810
         with:
+          candidate-versions: "3.11 3.12 3.13 3.14"
           case: >-
             {"script":"gh_identity.py","args":["vendor-lock-check","--ci-check"]}
