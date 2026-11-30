@@ -19,7 +19,23 @@ jobs:
   changes:
     permissions:
       contents: read
-    uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-change-detection.yml@main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      product_changed: ${{ steps.classify.outputs.product_changed }}
+      workflow_changed: ${{ steps.classify.outputs.workflow_changed }}
+      run_all: ${{ steps.classify.outputs.run_all }}
+      selected_suites: ${{ steps.classify.outputs.selected_suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: classify
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/classify-changes@88260920e95c9f4a27f98c165a67969b0a67a810
+        with:
+          suite_paths: >-
+            {"actions":["tests/test_actions.py"],"content":["tests/test_content.py"],"core":["tests/test_core.py"],"fleet":["tests/test_fleet.py"],"git":["tests/test_git.py"],"pin_mutations":["tests/test_pin_mutations.py"],"pr":["tests/test_pr.py"]}
 
   vendor-locked:
     if: needs.changes.outputs.product_changed == 'true'
@@ -182,10 +198,6 @@ jobs:
     if: needs.changes.outputs.product_changed == 'true'
     needs: [changes, vendor-locked]
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.x"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -195,12 +207,11 @@ jobs:
         run: node -e "if (+process.versions.node.split('.')[0] < 26) process.exit(1)"
       - name: Install test dependencies
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        # The latest lane must not reuse an older system Python before venv creation.
         env:
-          UV_PYTHON_PREFERENCE: ${{ matrix.python-version == '3.x' && 'only-managed' || 'managed' }}
+          UV_PYTHON_PREFERENCE: only-managed
         with:
           version: "latest"
-          python-version: "${{ matrix.python-version == '3.x' && '3' || matrix.python-version }}"
+          python-version: "3.15"
           activate-environment: true
           enable-cache: true
           # Pull requests restore the cache and never write it; only main saves it.
@@ -221,16 +232,50 @@ jobs:
         run: python -c "import gh_identity"
       - name: CLI smoke
         run: python gh_identity.py --help
-      # The runtime stays stdlib-only: the core file must pass with no site-packages at all.
-      - name: Core without site-packages
-        run: python -S -m unittest discover -s tests -p test_core.py -v
-      - name: Tests with JUnit
-        run: python -m pytest -q tests --junitxml=reports/junit.xml
+      - name: Run selected tests with JUnit
+        env:
+          RUN_ALL: ${{ needs.changes.outputs.run_all }}
+          SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          targets=()
+          if [[ "$RUN_ALL" == false ]]; then
+            selected_paths="$(python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          try:
+              suites = json.loads(os.environ["SELECTED_SUITES"])
+          except ValueError:
+              suites = None
+          if isinstance(suites, list) and all(
+              isinstance(name, str) and re.fullmatch(r"[a-z_]+", name) for name in suites
+          ):
+              paths = [Path(f"tests/test_{name}.py") for name in suites]
+              if all(path.is_file() for path in paths):
+                  print(*paths, sep="\n")
+          PY
+            )"
+            if [[ -n "$selected_paths" ]]; then
+              mapfile -t targets <<< "$selected_paths"
+            fi
+          fi
+          if (( ${#targets[@]} == 0 )); then
+            targets=(tests)
+          fi
+          # The core file must also pass without site-packages.
+          if [[ " ${targets[*]} " == *" tests "* || " ${targets[*]} " == *" tests/test_core.py "* ]]; then
+            python -S -m unittest discover -s tests -p test_core.py -v
+          fi
+          python -m pytest -q "${targets[@]}" --junitxml=reports/junit.xml
       - name: Preserve JUnit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-py${{ matrix.python-version }}
+          name: junit-py3.15
           path: reports/junit.xml
           if-no-files-found: error
           retention-days: 14
@@ -243,7 +288,7 @@ jobs:
       actions: read
     uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-junit-identity.yml@main
     with:
-      expected-reports: '["junit-py3.x/junit.xml"]'
+      expected-reports: '["junit-py3.15/junit.xml"]'
       artifact-pattern: junit-*
       output-artifact: failure-identity
       commit-sha: ${{ github.event.pull_request.head.sha || github.sha }}

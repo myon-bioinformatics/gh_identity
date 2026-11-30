@@ -10,6 +10,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
+from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -55,6 +56,7 @@ run_cli = load_vendored("gh_identity_cli_args", "vendor/cli_args.py").run_cli
 
 
 PARENT_WORKFLOW_PIN = "main"  # 🔁 own sources follow main (2026-11-28)
+PARENT_CI_ACTION_PIN = "88260920e95c9f4a27f98c165a67969b0a67a810"
 
 
 # Node sources and the shared checks stay on accepted upstream commits with exact bytes.
@@ -85,7 +87,15 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
 
 def test_parent_workflow_uses_refs_are_reviewed_commit():
     # The .vendor-sync-tools checkout resolves the shared vendor tool at runtime; it is not a pin.
-    assert set(fleet.parent_refs(ROOT, skip=(".vendor-sync-tools",))) == {PARENT_WORKFLOW_PIN}
+    refs = fleet.parent_refs(ROOT, skip=(".vendor-sync-tools",))
+    assert set(refs) == {PARENT_WORKFLOW_PIN, PARENT_CI_ACTION_PIN}
+    assert refs.count(PARENT_CI_ACTION_PIN) == 2
+    for workflow, action in (
+        ("ci.yml", "classify-changes"),
+        ("python-result-parity.yml", "compare-python-results"),
+    ):
+        text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+        assert f"uses: {fleet.PARENT}/.github/actions/{action}@{PARENT_CI_ACTION_PIN}\n" in text
 
 
 class TestCIPythonSetup(unittest.TestCase):
@@ -97,36 +107,50 @@ class TestCIPythonSetup(unittest.TestCase):
         self.assertEqual(project["project"]["dependencies"], [])
         self.assertIsNot(project["tool"]["uv"].get("package"), False)
         self.assertEqual(project["tool"]["uv"]["dependency-groups"]["dev"]["requires-python"], ">=3.11")
-        expected = ["3.x"]
-        for path, job, selector in (
-            (".github/workflows/ci.yml", "test", "python-version"),
-        ):
-            with self.subTest(workflow=path):
-                body = job_text(path, job)
-                match = re.search(r"(?m)^        " + re.escape(selector) + r": (\[[^\n]+\])$", body)
-                self.assertIsNotNone(match, "Missing Python version matrix")
-                self.assertEqual(json.loads(match.group(1)), expected)
-        # One matrix runs both lanes: the stdlib-only core under -S, then the full pytest suite.
         test = job_text(".github/workflows/ci.yml", "test")
         self.assertIn("python -S -m unittest discover -s tests -p test_core.py -v", test)
         self.assertLess(test.index("test_core.py"), test.index("python -m pytest"))
         self.assertFalse((ROOT / ".github/workflows/runtime-compatibility.yml").exists())
 
-    def assert_latest_setup(self, path, job_name, selector):
-        job = job_text(path, job_name)
+    def test_pytest_315_is_managed_before_activation(self):
+        job = job_text(".github/workflows/ci.yml", "test")
         steps = re.split(r"(?m)^      - ", job)
         setup = next(step for step in steps if "uses: astral-sh/setup-uv@" in step)
-        self.assertIn('python-version: "${{ ' + selector + " == '3.x' && '3' || " + selector + ' }}"', setup)
-        self.assertIn("env:\n", setup)
-        self.assertIn("UV_PYTHON_PREFERENCE: ${{ " + selector + " == '3.x' && 'only-managed' || 'managed' }}", setup)
+        self.assertIn('python-version: "3.15"', setup)
+        self.assertIn("UV_PYTHON_PREFERENCE: only-managed", setup)
         self.assertIn("activate-environment: true", setup)
-        self.assertIn('"3.x"', job)
-
-    def test_pytest_latest_is_managed_before_activation(self):
-        self.assert_latest_setup(".github/workflows/ci.yml", "test", "matrix.python-version")
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn("junit-py3.x/junit.xml", workflow)
-        self.assertIn("name: junit-py${{ matrix.python-version }}", workflow)
+        self.assertIn("junit-py3.15/junit.xml", workflow)
+        self.assertIn("name: junit-py3.15", workflow)
+
+
+@pytest.mark.parametrize(("run_all", "suites", "targets", "stdlib"), [
+    ("false", '["actions","pr"]', "tests/test_actions.py tests/test_pr.py", False),
+    ("false", '["core"]', "tests/test_core.py", True),
+    ("false", '["pr","removed"]', "tests", True),
+    ("false", "invalid json", "tests", True),
+    ("true", '["pr"]', "tests", True),
+])
+def test_ci_runs_selected_test_files_or_full_suite(run_all, suites, targets, stdlib):
+    job = job_text(".github/workflows/ci.yml", "test")
+    body = job.split("- name: Run selected tests with JUnit\n", 1)[1].split("      - name:", 1)[0]
+    script = dedent(body.split("        run: |\n", 1)[1])
+    launcher = r"""
+python() {
+  if [[ "$1" == '-' ]]; then
+    "$SYSTEM_PYTHON" "$@"
+  else
+    printf '%s\n' "$*"
+  fi
+}
+"""
+    result = subprocess.run(
+        ["bash", "-c", launcher + script], cwd=ROOT, check=True, capture_output=True, text=True,
+        env={**os.environ, "SYSTEM_PYTHON": sys.executable, "RUN_ALL": run_all, "SELECTED_SUITES": suites},
+    )
+    expected = ["-S -m unittest discover -s tests -p test_core.py -v"] if stdlib else []
+    expected.append(f"-m pytest -q {targets} --junitxml=reports/junit.xml")
+    assert result.stdout.splitlines() == expected
 
 
 @pytest.mark.parametrize("optimized", [False, True], ids=["normal", "optimized"])
