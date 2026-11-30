@@ -47,7 +47,7 @@ The `capabilities` command includes `git_version` and `gh_version` by default, i
 
 ## Python compatibility
 
-Python 3.11 and newer is the compatibility target, declared by `project.requires-python` in `pyproject.toml`; there is no runtime upper-version gate. Both the runtime and pytest CI lanes check 3.11–3.14 and `3.x` (the newest stable Python 3 distribution known to the selected uv release; the workflows map the `3.x` label to uv's `3` and require a managed interpreter before creating the environment, so an older system Python cannot satisfy that lane). The moving job has no hard-coded Python upper bound, but newer Python releases require uv to know about their distributions; this is not a guarantee of the newest upstream patch. Passing CI verifies the tested versions; it does not guarantee untested future releases.
+Python 3.11 and newer is the compatibility target, declared by `project.requires-python` in `pyproject.toml`; there is no runtime upper-version gate (✅ 3.12 confirmed by SHA comparison / 🧪 built and tested on the newest 3.x / ⭐ recommended: the newest 3.x). The pytest CI lane runs on `3.x` (the newest stable Python 3 distribution known to the selected uv release; the workflows map the `3.x` label to uv's `3` and require a managed interpreter before creating the environment, so an older system Python cannot satisfy that lane). The moving job has no hard-coded Python upper bound, but newer Python releases require uv to know about their distributions; this is not a guarantee of the newest upstream patch. Passing CI verifies the tested versions; it does not guarantee untested future releases.
 
 ## Quick start
 
@@ -1510,7 +1510,7 @@ this read-only slice (those writes were tracked in Issue #2, which is now closed
 
 Fixtures under `review_observations/responses` in `tests/fixtures.json` are synthetic offline contracts,
 not live captures or validation of particular gh versions. The existing CI tests
-these cases with pytest/JUnit on Python 3.11–3.14 and latest stable (`3.x`).
+these cases with pytest/JUnit on the latest stable Python (`3.x`).
 
 
 ## Read one comment body with short arguments
@@ -1688,7 +1688,7 @@ provenance under `_about`); HTML fixtures are built in Python. Select an area wi
 ## Runtime and development Python policy
 
 The standard-library runtime, including standalone and vendored copies, supports
-Python 3.11+. This is the supported/tested floor, not a claim that older
+Python 3.11+. This is the declared floor (CI tests the newest 3.x and confirms 3.12 by SHA comparison), not a claim that older
 interpreters cannot execute any part of the module. Each CI `test` matrix lane first runs
 the core tests with `python -S` (no site-packages, so no pytest or any third-party
 package), then the full pytest suite. Development/test environments use Python 3.11+ and a committed uv lock:
