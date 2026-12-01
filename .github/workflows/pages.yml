@@ -1,6 +1,6 @@
 name: Pages
 
-# Publishes the usage guide: docs/guide.page.json (a web-ui-page/1 spec, data only). The parent's reusable
+# Publishes the usage guide: docs/guide.page.json (a pswb-page/1 spec, data only). The parent's reusable
 # workflow renders it with the PySaiyanWeBoo commit pinned there — no HTML, CSS or JS lives in this repository.
 # Pull requests build the page (an invalid spec fails there); only main deploys.
 on:
