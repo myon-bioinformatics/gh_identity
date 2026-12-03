@@ -1799,3 +1799,66 @@ def test_branch_ref_absence_needs_a_complete_listing():
         with pytest.raises(g.Error) as e:
             g.branch_ref("me/r", "feat/x")
         assert e.value.code == "permission_or_rate_limit"
+
+
+class BulkTreeTests(unittest.TestCase):
+ def fixture(self, *, truncated=False):
+  commit="a"*40;tree="b"*40;directory="c"*40
+  entries=[
+   {"path":"docs","mode":"040000","type":"tree","sha":directory},
+   {"path":"docs/a.md","mode":"100644","type":"blob","sha":"d"*40,"size":5},
+   {"path":"link","mode":"120000","type":"blob","sha":"e"*40,"size":2},
+   {"path":"child","mode":"160000","type":"commit","sha":"f"*40},
+   {"path":"run","mode":"100755","type":"blob","sha":"1"*40,"size":9}]
+  return commit,tree,directory,entries,{"sha":tree,"truncated":truncated,"tree":entries}
+ def test_bulk_equals_walk_for_complete_tree_with_two_calls(self):
+  commit,tree,directory,entries,doc=self.fixture()
+  def request(method,path,**kw):
+   if "/commits/" in path:return {"sha":commit,"commit":{"tree":{"sha":tree}}}
+   if path.endswith("?recursive=1"):return doc
+   if path.endswith(directory):
+    return {"sha":directory,"truncated":False,"tree":[dict(entries[1],path="a.md")]}
+   return {"sha":tree,"truncated":False,"tree":[x for x in entries if "/" not in x["path"]]}
+  with mock.patch.object(g,"request",side_effect=request) as req:
+   fast=g.tree("o/r",commit,depth=None,bulk=True)
+   self.assertEqual(req.call_count,2)
+   self.assertEqual(req.call_args.args[1],f"repos/o/r/git/trees/{tree}?recursive=1")
+   slow=g.tree("o/r",commit,depth=None)
+  self.assertEqual(fast["entries"],slow["entries"])
+  self.assertEqual(fast["commit_sha"],commit)
+  self.assertEqual(fast["tree_sha"],tree)
+  self.assertEqual(fast["tree_requests"],1)
+  self.assertTrue(fast["complete"])
+ def test_truncation_never_claims_complete_or_expanded(self):
+  commit,tree,directory,entries,doc=self.fixture(truncated=True)
+  with mock.patch.object(g,"request",side_effect=[{"sha":commit,"commit":{"tree":{"sha":tree}}},doc]):
+   out=g.tree("o/r",commit,depth=None,bulk=True)
+  self.assertFalse(out["complete"])
+  self.assertTrue(out["truncated"])
+  self.assertFalse(next(x for x in out["entries"] if x["path"]=="docs")["expanded"])
+ def test_invalid_identity_paths_and_modes_fail_closed(self):
+  for fault in ("commit","root","response","duplicate","orphan","unsafe","mode","size"):
+   with self.subTest(fault=fault):
+    commit,tree,directory,entries,doc=self.fixture()
+    head={"sha":commit,"commit":{"tree":{"sha":tree}}}
+    if fault=="commit":head["sha"]="0"*40
+    if fault=="root":head["commit"]["tree"]["sha"]="short"
+    if fault=="response":doc["sha"]="0"*40
+    if fault=="duplicate":entries.append(dict(entries[0]))
+    if fault=="orphan":entries[1]["path"]="missing/a.md"
+    if fault=="unsafe":entries[1]["path"]="docs/../a.md"
+    if fault=="mode":entries[1]["mode"]="160000"
+    if fault=="size":entries[1]["size"]=True
+    with mock.patch.object(g,"request",side_effect=[head,doc]):
+     with self.assertRaises(g.Error):g.tree("o/r",commit,depth=None,bulk=True)
+ def test_full_scope_only_and_shared_budget(self):
+  with mock.patch.object(g,"request") as req:
+   for opts in ({"bulk":True},{"depth":None,"bulk":True,"exclude_dirs":["docs"]},
+                {"depth":None,"bulk":True,"exclude_files":["*.md"]},{"bulk":1}):
+    with self.assertRaises(ValueError):g.tree("o/r",**opts)
+   req.assert_not_called()
+  commit,tree,directory,entries,doc=self.fixture()
+  with g.operation(max_items=2):
+   with mock.patch.object(g,"request",side_effect=[{"sha":commit,"commit":{"tree":{"sha":tree}}},doc]):
+    with self.assertRaises(g.Error) as cm:g.tree("o/r",commit,depth=None,bulk=True)
+  self.assertEqual(cm.exception.code,"items_limit")
