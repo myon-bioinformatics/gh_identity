@@ -1286,6 +1286,23 @@ def test_load_child_heads(tmp_path):
         g.load_child_heads(tmp_path / "bad.json")
 
 
+def _inventory_commit(sha):
+    return {"sha": sha, "commit": {"tree": {"sha": "f" * 40}}}
+
+
+def _inventory_response(files, *, truncated=False):
+    # A recursive Git tree includes directories as well as file entries.
+    directories = set()
+    for item in files:
+        path = item["path"]
+        while "/" in path:
+            path = path.rpartition("/")[0]
+            directories.add(path)
+    return {"sha": "f" * 40, "truncated": truncated, "tree": [
+        {"path": p, "mode": "040000", "type": "tree", "sha": "e" * 40}
+        for p in sorted(directories)] + files}
+
+
 def test_duplicate_files_uses_heads():
     seen = []
     def fake(method, path, **kw):
@@ -1293,9 +1310,9 @@ def test_duplicate_files_uses_heads():
         if path == "repos/me/a":
             return {"visibility": "public", "default_branch": "main"}
         if path.startswith("repos/me/a/commits/"):
-            return {"sha": path.rsplit("/", 1)[1]}
-        if path.startswith("repos/me/a/git/trees/"):
-            return {"tree": [], "truncated": False}
+            return _inventory_commit(path.rsplit("/", 1)[1])
+        if path == "repos/me/a/git/trees/" + "f" * 40 + "?recursive=1":
+            return _inventory_response([])
         raise g.Error("not_found_or_inaccessible")
     with patch.object(g, "request", side_effect=fake):
         out = g.duplicate_files("me", ["a"], heads={"me/a": "a" * 40})
@@ -1316,7 +1333,8 @@ def test_public_targets_redacts_names():
 
 # --- enrollment progress -------------------------------------------------------------------
 
-def test_enrollment_progress():
+@pytest.mark.parametrize("truncated", [False, True])
+def test_enrollment_progress(truncated):
     current = b"new\n"
     def lock(files):
         return {"encoding": "base64", "content": base64.b64encode(json.dumps({"schema": "vendor-lock/1", "files": files}).encode()).decode()}
@@ -1325,12 +1343,12 @@ def test_enrollment_progress():
     table = {
         "repos/me/up": {"default_branch": "main", "visibility": "public"},
         "repos/me/up/commits/main": {"sha": M3},
-        "repos/me/a/commits/main": {"sha": "a" * 40},
-        "repos/me/b/commits/main": {"sha": "b" * 40},
-        "repos/me/c/commits/main": {"sha": "c" * 40},
-        "repos/me/a/git/trees/" + "a" * 40 + "?recursive=1": {"tree": [{"path": "vendor.lock.json", "type": "blob", "mode": "100644", "sha": "0" * 40}]},
-        "repos/me/b/git/trees/" + "b" * 40 + "?recursive=1": {"tree": [{"path": "vendor.lock.json", "type": "blob", "mode": "100644", "sha": "0" * 40}]},
-        "repos/me/c/git/trees/" + "c" * 40 + "?recursive=1": {"tree": []},
+        "repos/me/a/commits/main": _inventory_commit("a" * 40),
+        "repos/me/b/commits/main": _inventory_commit("b" * 40),
+        "repos/me/c/commits/main": _inventory_commit("c" * 40),
+        "repos/me/a/git/trees/" + "f" * 40 + "?recursive=1": _inventory_response([{"path": "vendor.lock.json", "type": "blob", "mode": "100644", "sha": "0" * 40}]),
+        "repos/me/b/git/trees/" + "f" * 40 + "?recursive=1": _inventory_response([{"path": "vendor.lock.json", "type": "blob", "mode": "100644", "sha": "0" * 40}]),
+        "repos/me/c/git/trees/" + "f" * 40 + "?recursive=1": _inventory_response([], truncated=truncated),
         "repos/me/a/contents/vendor.lock.json?ref=" + "a" * 40: lock([enrolled]),
         "repos/me/b/contents/vendor.lock.json?ref=" + "b" * 40: lock([fresh]),
     }
@@ -1346,12 +1364,15 @@ def test_enrollment_progress():
          patch.object(g, "_remote_file", return_value=current):
         out = g.enrollment_progress("me", provider="me/up", source="gh_identity.py")
     rows = {r["repository"]: r for r in out["repositories"]}
-    assert set(rows) == {"me/a", "me/b", "me/c"} and "secret" not in json.dumps(out)
+    assert set(rows) == ({"me/a", "me/b"} if truncated else {"me/a", "me/b", "me/c"})
+    assert "secret" not in json.dumps(out)
     assert rows["me/a"]["enrolled"] and rows["me/a"]["stale"] is True and rows["me/a"]["first_parent"] is False
     assert rows["me/b"]["stale"] is False and rows["me/b"]["first_parent"] is True
-    assert rows["me/c"]["enrolled"] is False
-    assert out["counts"] == {"repositories": 3, "enrolled": 2, "not_enrolled": 1, "stale": 1, "not_first_parent": 1,
-                             "first_parent_unknown": 0, "errors": 0, "redacted": 0}
+    if not truncated:
+        assert rows["me/c"]["enrolled"] is False
+    assert out["counts"] == {"repositories": 2 if truncated else 3, "enrolled": 2, "not_enrolled": 0 if truncated else 1,
+                             "stale": 1, "not_first_parent": 1, "first_parent_unknown": 0,
+                             "errors": int(truncated), "redacted": 0}
 
 
 # --- subtree mainline ------------------------------------------------------------------------
@@ -2433,10 +2454,10 @@ def fake_request(method, path, **kwargs):
             return dict(meta, visibility=meta.get("visibility", "public"), archived=False)
     for full, head in HEADS.items():
         if path.startswith(f"repos/{full}/commits/"):
-            return {"sha": head}
-        if path == f"repos/{full}/git/trees/{head}?recursive=1":
-            return {"truncated": False, "tree": [
-                {"path": p, "mode": "100644", "type": "blob", "sha": sha(d)} for p, d in FILES[full].items()]}
+            return _inventory_commit(head)
+        if path == f"repos/{full}/git/trees/" + "f" * 40 + "?recursive=1":
+            return _inventory_response([
+                {"path": p, "mode": "100644", "type": "blob", "sha": sha(d)} for p, d in FILES[full].items()])
     raise g.Error("not_found_or_inaccessible")
 
 
@@ -2675,15 +2696,15 @@ TREES = {
 def fake(method, path, **kw):
     assert method == "GET"
     table = {
-        "repos/me/up/commits/main": {"sha": CU},
-        "repos/me/consumer/commits/main": {"sha": CC},
-        "repos/me/drifted/commits/dev": {"sha": CD},
+        "repos/me/up/commits/main": _inventory_commit(CU),
+        "repos/me/consumer/commits/main": _inventory_commit(CC),
+        "repos/me/drifted/commits/dev": _inventory_commit(CD),
         f"repos/me/consumer/contents/vendor.lock.json?ref={CC}": lock([entry_duplicate_files("vendor/tool.py", UP_OLD)]),
         "repos/me/up": {"default_branch": "main", "visibility": "public"},
         "repos/me/drifted": {"default_branch": "dev", "visibility": "public"},
     }
     for c, rows in TREES.items():
-        table[f"repos/{ {CU: 'me/up', CC: 'me/consumer', CD: 'me/drifted'}[c] }/git/trees/{c}?recursive=1"] = {"sha": "f" * 40, "tree": rows, "truncated": False}
+        table[f"repos/{ {CU: 'me/up', CC: 'me/consumer', CD: 'me/drifted'}[c] }/git/trees/" + "f" * 40 + "?recursive=1"] = _inventory_response(rows)
     if path in table:
         return table[path]
     raise g.Error("not_found_or_inaccessible")
@@ -2763,7 +2784,7 @@ def test_duplicates_markdown():
 @pytest.mark.parametrize('markdown', [False, True])
 def test_scan_completeness_cli(failure, markdown, capsys):
     def transport(method, path, **kw):
-        if path == f'repos/me/consumer/git/trees/{CC}?recursive=1':
+        if path == 'repos/me/consumer/git/trees/' + 'f' * 40 + '?recursive=1':
             if failure == 'tree_failure':
                 raise g.Error('http_403')
             result = fake(method, path, **kw)
@@ -4577,3 +4598,47 @@ class SharedFailureHandoffTests(unittest.TestCase):
         self.assertIn("contents: read", job)
         self.assertIn("actions: read", job)
         self.assertNotIn(": write", job)
+
+
+@pytest.mark.parametrize("fault", ["truncated", "wrong_root", "duplicate", "wrong_commit"])
+def test_repo_tree_rejects_incomplete_or_invalid_identity(fault):
+    commit = "a" * 40
+    head = _inventory_commit(commit)
+    doc = _inventory_response([blob("tool.py", b"x")])
+    if fault == "truncated":
+        doc["truncated"] = True
+    elif fault == "wrong_root":
+        doc["sha"] = "b" * 40
+    elif fault == "duplicate":
+        doc["tree"].append(dict(doc["tree"][0]))
+    elif fault == "wrong_commit":
+        head["sha"] = "c" * 40
+    with patch.object(g, "request", side_effect=[head, doc]):
+        with pytest.raises(g.Error):
+            g._repo_tree("me/a", commit, "gh", 30)
+
+
+def test_repo_tree_projects_only_regular_files_and_uses_root_tree_sha():
+    commit = "a" * 40
+    doc = _inventory_response([blob("dir/a.py", b"x"),
+        {"path": "link", "mode": "120000", "type": "blob", "sha": "b" * 40},
+        {"path": "sub", "mode": "160000", "type": "commit", "sha": "c" * 40}])
+    with patch.object(g, "request", side_effect=[_inventory_commit(commit), doc]) as req:
+        resolved, files = g._repo_tree("me/a", commit, "gh", 30)
+    assert resolved == commit and files == {"dir/a.py": sha(b"x")}
+    assert [c.args[1] for c in req.call_args_list] == [
+        "repos/me/a/commits/" + commit, "repos/me/a/git/trees/" + "f" * 40 + "?recursive=1"]
+
+
+def test_repo_name_files_partial_tree_is_not_catalog_absence():
+    def partial(method, path, **kwargs):
+        result = fake_request(method, path, **kwargs)
+        if "/git/trees/" in path:
+            result["truncated"] = True
+        return result
+    with patch.object(g, "request", side_effect=partial), patch.object(g, "pages", return_value=REPOS), \
+         patch.object(g, "public_github_raw_bytes", make_raw()):
+        out = g.repo_name_files("me", repos=["lib"], fetch_raw=False)
+    row = rows(out)["lib"]
+    assert not out["complete"] and row["truncated"] is True and row["error"] == "truncated_tree"
+    assert not row["found"] and "catalog_default_mismatch" not in row["flags"]
