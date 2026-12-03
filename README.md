@@ -1223,6 +1223,9 @@ python gh_identity.py workflow-runs OWNER/REPO 12345 --start-page 4 --limit 50
 
 `workflow_run_discovery(repo, workflow_id, *, branch=None, head_sha=None, event=None, max_items=100, max_pages=10, page_size=100, start_page=1)` provides workflow-specific runs. JSON reports `complete`, `truncated`, `limit_reason` and `next_page`/`next_offset`. `next_page` is a page-level continuation, a page-and-offset continuation. Pass both `--start-page` and `--start-offset` to resume within a page without skipping entries. Repeated requests can observe a changed run listing.
 
+For time-scoped automatic observations, `created_from` and `created_before` (CLI `--created-from`, `--created-before`) accept two ordered offset-aware whole-second timestamps. The API uses GitHub's `created` range; the local result is half-open `[from, before)` and records normalized UTC bounds in `filters`. Returned creation times and requested workflow/branch/event/head must agree. The bounded query requires a stable `total_count` and matching raw coverage before it claims completeness; the 1,000-result GitHub search cap remains incomplete (`search_cap`, no continuation). A narrower window is required, not more pages. This does not prove schedule delivery or identify its cron occurrence, and repeated calls are not an immutable snapshot. See [GitHub REST workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow).
+
+
 Resume note: the CLI accepts `--start-offset N` together with `--start-page N`. A continuation is positional, not an immutable snapshot; newly inserted or deleted workflow runs may shift pages. Byte/time budget errors remain fail-closed and do not promise partial output.
 
 ## Same-head gates: runs, checks and PR staleness

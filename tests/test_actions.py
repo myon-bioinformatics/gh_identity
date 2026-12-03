@@ -1128,3 +1128,93 @@ def test_shared_artifact_archive_rejects_corrupt_zip_and_byte_limit(monkeypatch)
     monkeypatch.setattr(g, "_download_job_log", lambda *a, **k: {"complete": False})
     with pytest.raises(g.Error, match="artifact_bytes_limit"):
         g.artifact_archive("o/r", 5, 9)
+
+
+# A bounded schedule lookup must never borrow a different occurrence or treat
+# the GitHub search limit as an exhaustive absence observation.
+WINDOW = dict(created_from="2026-12-03T15:00:00+09:00",
+              created_before="2026-12-03T08:00:00Z")
+
+
+def _window_row(rid, created, **changes):
+    return dict(dict(id=rid, run_attempt=1, workflow_id=7, head_branch="main",
+                     head_sha="a" * 40, event="schedule", created_at=created), **changes)
+
+
+def test_workflow_created_window_half_open_and_exact_scope(monkeypatch):
+    monkeypatch.setattr(g, "workflow", _workflow)
+    rows = [_window_row(101, "2026-12-03T06:00:00Z"),
+            _window_row(102, "2026-12-03T07:59:59Z"),
+            _window_row(103, "2026-12-03T08:00:00Z")]
+    def page(path, **kwargs):
+        q = parse_qs(urlsplit("https://api.github.test/" + path).query)
+        assert q["created"] == ["2026-12-03T06:00:00Z..2026-12-03T08:00:00Z"]
+        assert q["branch"] == ["main"] and q["event"] == ["schedule"]
+        number = int(q["page"][0])
+        return {"total_count": 3, "workflow_runs": rows[(number-1)*2:number*2]}, {}
+    monkeypatch.setattr(g, "_page", page)
+    out = g.workflow_run_discovery("owner/repo", 7, branch="main", event="schedule",
+                                    page_size=2, **WINDOW)
+    assert out["complete"] and out["count"] == 2
+    assert [x["run_id"] for x in out["runs"]] == [101, 102]
+    assert out["filters"] == dict(branch="main", head_sha=None, event="schedule",
+                                  created_from="2026-12-03T06:00:00Z",
+                                  created_before="2026-12-03T08:00:00Z")
+
+
+@pytest.mark.parametrize("bad", [
+    {"created_from": None}, {"created_from": "2026-12-03T06:00:00"},
+    {"created_from": "2026-12-03T08:00:00Z"},
+    {"created_from": "2026-12-03T06:00:00.5Z"}, {"created_before": "not-a-date"},
+])
+def test_invalid_created_window_before_network(monkeypatch, bad):
+    def never(*args, **kwargs):
+        pytest.fail("invalid window must not query GitHub")
+    monkeypatch.setattr(g, "workflow", never)
+    with pytest.raises(ValueError):
+        g.workflow_run_discovery("owner/repo", 7, **dict(WINDOW, **bad))
+
+
+@pytest.mark.parametrize("row,code", [
+    (_window_row(101, "2026-12-03T05:59:59Z"), "created_filter_mismatch"),
+    (_window_row(101, "2026-12-03T08:00:01Z"), "created_filter_mismatch"),
+    (_window_row(101, "2026-12-03T07:00:00"), "created_filter_mismatch"),
+    (_window_row(101, None), "created_filter_mismatch"),
+    (_window_row(101, "2026-12-03T07:00:00Z", event="pull_request"), "run_scope_mismatch"),
+])
+def test_created_window_rejects_mismatched_provider_rows(monkeypatch, row, code):
+    monkeypatch.setattr(g, "workflow", _workflow)
+    monkeypatch.setattr(g, "_page", lambda *a, **k: ({"total_count": 1, "workflow_runs": [row]}, {}))
+    with pytest.raises(g.Error) as error:
+        g.workflow_run_discovery("owner/repo", 7, branch="main", event="schedule", **WINDOW)
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize("count", [None, True, 2])
+def test_created_window_requires_complete_count(monkeypatch, count):
+    monkeypatch.setattr(g, "workflow", _workflow)
+    monkeypatch.setattr(g, "_page", lambda *a, **k: ({"total_count": count, "workflow_runs": [
+        _window_row(101, "2026-12-03T07:00:00Z")]}, {}))
+    with pytest.raises(g.Error) as error:
+        g.workflow_run_discovery("owner/repo", 7, **WINDOW)
+    assert error.value.code == "pagination_incomplete"
+
+
+def test_created_window_cap_and_empty_window_are_distinct(monkeypatch):
+    monkeypatch.setattr(g, "workflow", _workflow)
+    for total in (0, 1000, 1500):
+        monkeypatch.setattr(g, "_page", lambda *a, **k: ({"total_count": total, "workflow_runs": []}, {}))
+        out = g.workflow_run_discovery("owner/repo", 7, **WINDOW)
+        assert out["complete"] is (total == 0)
+        assert out["limit_reason"] == (None if total == 0 else "search_cap")
+        assert out["next_page"] is None
+
+
+def test_created_window_rejects_changed_page_count(monkeypatch):
+    monkeypatch.setattr(g, "workflow", _workflow)
+    pages = iter([{"total_count": 2, "workflow_runs": [_window_row(101, "2026-12-03T06:30:00Z")]},
+                  {"total_count": 3, "workflow_runs": [_window_row(102, "2026-12-03T07:30:00Z")]}])
+    monkeypatch.setattr(g, "_page", lambda *a, **k: (next(pages), {}))
+    with pytest.raises(g.Error) as error:
+        g.workflow_run_discovery("owner/repo", 7, page_size=1, **WINDOW)
+    assert error.value.code == "pagination_incomplete"
