@@ -21,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Compare Python 3.15 and 3.12 results
-        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@88260920e95c9f4a27f98c165a67969b0a67a810
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@main
         with:
           candidate-versions: "3.12"
           case: >-
@@ -43,7 +43,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: classify
-        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/classify-changes@88260920e95c9f4a27f98c165a67969b0a67a810
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/classify-changes@main
         with:
           suite_paths: >-
             {"actions":["tests/test_actions.py"],"content":["tests/test_content.py"],"core":["tests/test_core.py"],"fleet":["tests/test_fleet.py"],"git":["tests/test_git.py"],"pin_mutations":["tests/test_pin_mutations.py"],"pr":["tests/test_pr.py"]}
@@ -74,25 +74,7 @@ jobs:
         env:
           # 🔑 without a token the API allows 60 requests an hour per runner IP (shared): 403 now and then
           GITHUB_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          parent="myon-bioinformatics/myon-bioinformatics"
-          expected_id="638801160"
-          test -n "$GITHUB_TOKEN"
-          sha="$(python -S gh_identity.py repo-identity "$parent" --expected-id "$expected_id" --expected-branch main --head-only --transport urllib)"
-          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Could not resolve parent ref to a commit SHA" >&2
-            exit 1
-          fi
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Shared vendor tool"
-            echo ""
-            echo "- Resolved parent SHA: ${sha}"
-            echo "- Source: refs/heads/main"
-            echo "- Repository id: ${expected_id}"
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: python -S scripts/ci_checks.py resolve-parent
       - name: Fetch shared vendor tool
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,37 +85,7 @@ jobs:
       - name: Verify and recreate locked vendor snapshot
         env:
           EXPECTED_SHA: ${{ steps.parent.outputs.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          actual="$(git -C .vendor-sync-tools rev-parse HEAD)"
-          expected="${EXPECTED_SHA}"
-          if [[ ! "$expected" =~ ^[0-9a-f]{40}$ || "$actual" != "$expected" ]]; then
-            echo "Fetched parent commit does not match the resolved SHA" >&2
-            exit 1
-          fi
-          test -f .vendor-sync-tools/vendor_sync.py
-          strict=0
-          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
-            strict=1
-          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
-            strict=1
-          fi
-          if [[ "$strict" == "1" ]]; then
-            mode="strict"
-          else
-            mode="report-only"
-          fi
-          {
-            echo "- Vendor hash check: ${mode}"
-          } >> "$GITHUB_STEP_SUMMARY"
-          # recreate verifies the baseline and final bytes. Only PR/report-only
-          # needs a separate baseline check to decide whether to skip recreation.
-          if [[ "$strict" == "1" ]] || python -S .vendor-sync-tools/vendor_sync.py check --manifest vendor.lock.json; then
-            python -S .vendor-sync-tools/vendor_sync.py recreate --manifest vendor.lock.json
-          else
-            echo "::warning::Vendor hash check failed (report-only for this event)"
-          fi
+        run: python -S scripts/ci_checks.py verify-vendor
 
   test:
     timeout-minutes: 30
@@ -146,7 +98,7 @@ jobs:
         with:
           node-version: '26'
       - name: Require supported Node in parity CI
-        run: node -e "if (+process.versions.node.split('.')[0] < 26) process.exit(1)"
+        run: node --version
       - name: Install test dependencies
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         env:
@@ -159,60 +111,17 @@ jobs:
           # Pull requests restore the cache and never write it; only main saves it.
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           prune-cache: true
-      - name: Sync locked development environment
-        shell: bash
-        run: |
-          uv sync --locked --python "$(python -c 'import sys; print(sys.executable)')"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            echo "$PWD/.venv/Scripts" >> "$GITHUB_PATH"
-          else
-            echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          fi
       - name: Compile
         run: python -m py_compile gh_identity.py
       - name: Import smoke
-        run: python -c "import gh_identity"
+        run: python -S scripts/ci_checks.py import-smoke
       - name: CLI smoke
-        run: python gh_identity.py --help
+        run: uv run --locked python gh_identity.py --help
       - name: Run selected tests with JUnit
         env:
           RUN_ALL: ${{ needs.changes.outputs.run_all }}
           SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          targets=()
-          if [[ "$RUN_ALL" == false ]]; then
-            selected_paths="$(python - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          try:
-              suites = json.loads(os.environ["SELECTED_SUITES"])
-          except ValueError:
-              suites = None
-          if isinstance(suites, list) and all(
-              isinstance(name, str) and re.fullmatch(r"[a-z_]+", name) for name in suites
-          ):
-              paths = [Path(f"tests/test_{name}.py") for name in suites]
-              if all(path.is_file() for path in paths):
-                  print(*paths, sep="\n")
-          PY
-            )"
-            if [[ -n "$selected_paths" ]]; then
-              mapfile -t targets <<< "$selected_paths"
-            fi
-          fi
-          if (( ${#targets[@]} == 0 )); then
-            targets=(tests)
-          fi
-          # The core file must also pass without site-packages.
-          if [[ " ${targets[*]} " == *" tests "* || " ${targets[*]} " == *" tests/test_core.py "* ]]; then
-            python -S -m unittest discover -s tests -p test_core.py -v
-          fi
-          python -m pytest -q "${targets[@]}" --junitxml=reports/junit.xml
+        run: python -S scripts/ci_checks.py run-tests --junitxml reports/junit.xml
       - name: Preserve JUnit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -242,6 +151,8 @@ jobs:
     permissions:
       contents: read
     uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-actionlint.yml@main
+    with:
+      enforce-rfp: true
 
   # 🔁 own sources follow main: on schedule / manual run, take main of own repositories and push to main
   follow-main:
@@ -251,5 +162,4 @@ jobs:
       contents: write
     with:
       node-version: "26"
-      check: |
-        uv run --locked python -m pytest -q tests
+      check: uv run --locked python -m pytest -q tests
