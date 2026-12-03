@@ -1488,11 +1488,15 @@ def post_comment(r,n,body,write=False,marker=None,transport="auto",timeout=30,sa
  if verified:out["url"]=got["html_url"]
  return out
 
-def resolve_ref(r,ref,transport="auto",timeout=30):
- r=repo(r);d=request("GET",f"repos/{r}/commits/{urllib.parse.quote(ref,safe='')}",transport=transport,timeout=timeout)
+def _resolve_commit_data(r,ref,transport,timeout):
+ d=request("GET",f"repos/{r}/commits/{urllib.parse.quote(ref,safe='')}",transport=transport,timeout=timeout)
  sha=d.get("sha") if isinstance(d,dict) else None
  if not isinstance(sha,str) or not re.fullmatch(r"[0-9a-fA-F]{40}",sha):raise Error("invalid_commit")
- return {"schema":"gh-identity-ref/1","repository":r,"ref":ref,"sha":sha.lower(),"observed_at":now()}
+ return sha.lower(),d
+
+def resolve_ref(r,ref,transport="auto",timeout=30):
+ r=repo(r);sha,_=_resolve_commit_data(r,ref,transport,timeout)
+ return {"schema":"gh-identity-ref/1","repository":r,"ref":ref,"sha":sha,"observed_at":now()}
 def _tree_patterns(values):
  if not isinstance(values,(tuple,list)):raise ValueError("exclusions must be a list of patterns")
  for p in values:
@@ -1500,21 +1504,75 @@ def _tree_patterns(values):
    raise ValueError("exclusions must be repository-relative patterns without trailing slash")
  return tuple(dict.fromkeys(values))
 
-def tree(r,ref="main",*,depth=1,exclude_dirs=(),exclude_files=(),transport="auto",timeout=30):
+_TREE_MODES={"040000":("tree","directory"),"100644":("blob","file"),"100755":("blob","file"),
+             "120000":("blob","symlink"),"160000":("commit","submodule")}
+
+def _tree_entry(entry,*,recursive=False):
+ if not isinstance(entry,dict):raise Error("invalid_tree_entry")
+ path=entry.get("path");mode=entry.get("mode");ident=entry.get("sha")
+ if (not isinstance(path,str) or not path or "\0" in path
+     or any(p in ("",".","..") for p in path.split("/")) or (not recursive and "/" in path)):
+  raise Error("invalid_tree_entry")
+ if not isinstance(mode,str) or mode not in _TREE_MODES or entry.get("type")!=_TREE_MODES[mode][0] or not _is_sha(ident):
+  raise Error("invalid_tree_entry")
+ item={"path":path,"kind":_TREE_MODES[mode][1],"type":entry["type"],"mode":mode,"sha":ident}
+ if "size" in entry:
+  if type(entry["size"]) is not int or entry["size"]<0:raise Error("invalid_tree_entry")
+  item["size"]=entry["size"]
+ return item
+
+def _bulk_tree(r,ref,transport,timeout):
+ # A commit response ties the root tree identity to one resolved commit. Never
+ # accept a different response SHA or infer absence from a truncated tree.
+ commit_sha,commit=_resolve_commit_data(r,ref,transport,timeout)
+ if re.fullmatch(r"[0-9a-fA-F]{40}",ref) and commit_sha!=ref.lower():raise Error("invalid_commit")
+ detail=commit.get("commit")
+ root=detail.get("tree") if isinstance(detail,dict) else None
+ root_sha=root.get("sha") if isinstance(root,dict) else None
+ if not _is_sha(root_sha):raise Error("invalid_tree_identity")
+ _BUDGET.get().charge("pages",1)
+ doc=request("GET",f"repos/{r}/git/trees/{root_sha}?recursive=1",transport=transport,timeout=timeout)
+ if not isinstance(doc,dict) or doc.get("sha")!=root_sha:raise Error("invalid_tree_identity")
+ entries=doc.get("tree");truncated=doc.get("truncated")
+ if not isinstance(entries,list) or type(truncated) is not bool:raise Error("invalid_tree_response")
+ _BUDGET.get().charge("items",len(entries))
+ rows={};directories=set()
+ for raw in entries:
+  item=_tree_entry(raw,recursive=True);path=item["path"]
+  if path in rows:raise Error("invalid_tree_entry")
+  if item["kind"]=="directory":
+   directories.add(path)
+   # A truncated flat response does not prove which subtrees were expanded.
+   item["expanded"]=not truncated
+  rows[path]=item
+ if not truncated:
+  for path in rows:
+   parent=path.rpartition("/")[0]
+   if parent and parent not in directories:raise Error("invalid_tree_entry")
+ return {"schema":"gh-identity-tree/1","repository":r,"ref":ref,"commit_sha":commit_sha,
+         "tree_sha":root_sha,"depth":None,"exclude_dirs":[],"exclude_files":[],
+         "entries":sorted(rows.values(),key=lambda x:x["path"]),"count":len(rows),"excluded_entries":0,
+         "tree_requests":1,"scope":"selected_depth_and_exclusions","complete":not truncated,
+         "truncated":truncated,"observed_at":now()}
+
+def tree(r,ref="main",*,depth=1,exclude_dirs=(),exclude_files=(),bulk=False,transport="auto",timeout=30):
  """List a pinned repository structure, pruning excluded directories before GET.
 
     depth=1 is the root only; None walks all included subtrees. Patterns with
     no slash match a basename at any level, otherwise match the full path.
     This fetches metadata only, never blobs, history, symlink or submodule targets.
+    bulk=True is opt-in for a full unfiltered tree; truncated means incomplete.
  """
  r=repo(r)
  if not isinstance(ref,str) or not ref:raise ValueError("ref is required")
  if depth is not None and (type(depth) is not int or depth<1):raise ValueError("depth must be positive or None")
  dirs=_tree_patterns(exclude_dirs);files=_tree_patterns(exclude_files)
+ if type(bulk) is not bool:raise ValueError("bulk must be boolean")
+ if bulk:
+  if depth is not None or dirs or files:raise ValueError("bulk requires full unfiltered recursive tree")
+  return _bulk_tree(r,ref,transport,timeout)
  resolved=resolve_ref(r,ref,transport,timeout)
  pending=[("",resolved["sha"],1,frozenset())];rows=[];truncated=False;requests=0;excluded=0;root_sha=None
- modes={"040000":("tree","directory"),"100644":("blob","file"),"100755":("blob","file"),
-        "120000":("blob","symlink"),"160000":("commit","submodule")}
  while pending:
   prefix,sha,level,ancestors=pending.pop()
   _BUDGET.get().charge("pages",1)
@@ -1529,21 +1587,14 @@ def tree(r,ref="main",*,depth=1,exclude_dirs=(),exclude_files=(),transport="auto
   _BUDGET.get().charge("items",len(entries))
   truncated=truncated or d["truncated"];seen=set()
   for entry in entries:
-   if not isinstance(entry,dict):raise Error("invalid_tree_entry")
-   name=entry.get("path");mode=entry.get("mode");ident=entry.get("sha")
-   if not isinstance(name,str) or not name or name in (".","..") or "/" in name or "\0" in name or name in seen:
-    raise Error("invalid_tree_entry")
+   item=_tree_entry(entry);name=item["path"];ident=item["sha"];kind=item["kind"]
+   if name in seen:raise Error("invalid_tree_entry")
    seen.add(name)
-   if not isinstance(mode,str) or mode not in modes or entry.get("type")!=modes[mode][0] or not _is_sha(ident):
-    raise Error("invalid_tree_entry")
-   path=prefix+name;kind=modes[mode][1]
+   path=prefix+name
    patterns=dirs if kind=="directory" else files
    if any(fnmatch.fnmatchcase(path if "/" in p else name,p) for p in patterns):
     excluded+=1;continue
-   item={"path":path,"kind":kind,"type":entry["type"],"mode":mode,"sha":ident}
-   if "size" in entry:
-    if type(entry["size"]) is not int or entry["size"]<0:raise Error("invalid_tree_entry")
-    item["size"]=entry["size"]
+   item["path"]=path
    if kind=="directory":
     item["expanded"]=depth is None or level<depth
     if item["expanded"]:pending.append((path+"/",ident,level+1,ancestors|{d["sha"]}))
@@ -7631,6 +7682,7 @@ def _cli_parser():
  x=s.add_parser("file",help="read one regular file from repository@ref with blob SHA and SHA-256 verification (read-only)");x.add_argument("repo",help="OWNER/REPO");x.add_argument("path",help="file path in the repository");x.add_argument("--ref",default="main",help="branch, tag or SHA (default: %(default)s)");x.add_argument("--file-bytes",type=int,default=1_000_000,help="most file bytes read (default: %(default)s)");x.add_argument("--text",action="store_true",help="print decoded UTF-8 file text directly")
  x=s.add_parser("tree");x.add_argument("repo",help="OWNER/REPO");x.add_argument("--ref",default="main",help="branch, tag or SHA (default: %(default)s)")
  depth_args=x.add_mutually_exclusive_group();depth_args.add_argument("--depth",type=int,default=1,help="levels listed; 1 is the root only (default: %(default)s)");depth_args.add_argument("--recursive",action="store_true",help="walk every included subtree (ignores --depth)")
+ x.add_argument("--bulk",action="store_true",help="one flat tree request; requires --recursive without exclusions")
  x.add_argument("--exclude-dir",action="append",default=[],help="directory to prune: a basename at any level, or a path with / (repeatable)");x.add_argument("--exclude-file",action="append",default=[],help="file to skip: a basename at any level, or a path with / (repeatable)")
  x=s.add_parser("repos");x.add_argument("owner",help="GitHub user or organization");x.add_argument("--kind",choices=("auto","user","org"),default="auto",help="owner type; auto asks the API (default: %(default)s)")
  x=s.add_parser("repo-inventory");x.add_argument("owner",help="GitHub user or organization");x.add_argument("--fields",default="name",help="comma-separated: "+",".join(INVENTORY_FIELDS));x.add_argument("--sort",choices=INVENTORY_FIELDS,default="name",help="sort field (default: %(default)s)");x.add_argument("--kind",choices=("auto","user","org"),default="auto",help="owner type; auto asks the API (default: %(default)s)");x.add_argument("--include-archived",action="store_true",help="include archived repositories");x.add_argument("--order",choices=("asc","desc"),default="asc",help="sort order (default: %(default)s)");x.add_argument("--max-repos",type=int,default=30,help="most repositories listed (default: %(default)s)");x.add_argument("--page-limit",type=int,default=5,help="most API pages read (default: %(default)s)")
@@ -7752,7 +7804,7 @@ def _main(argv=None):
   elif ns.cmd=="releases":o=releases(ns.repo,max_items=ns.limit,transport=transport)
   elif ns.cmd=="compare":o=compare_refs(ns.repo,ns.base,ns.head,max_items=ns.limit,transport=transport)
   elif ns.cmd=="file":o=remote_file(ns.repo,ns.path,ns.ref,max_bytes=ns.file_bytes,transport=transport)
-  elif ns.cmd=="tree":o=tree(ns.repo,ns.ref,depth=None if ns.recursive else ns.depth,exclude_dirs=ns.exclude_dir,exclude_files=ns.exclude_file,transport=transport)
+  elif ns.cmd=="tree":o=tree(ns.repo,ns.ref,depth=None if ns.recursive else ns.depth,exclude_dirs=ns.exclude_dir,exclude_files=ns.exclude_file,bulk=ns.bulk,transport=transport)
   elif ns.cmd=="repos":o=repositories(ns.owner,transport=transport,kind=ns.kind)
   elif ns.cmd=="repo-inventory":o=repository_inventory(ns.owner,fields=ns.fields,sort=ns.sort,order=ns.order,max_repos=ns.max_repos,max_pages=ns.page_limit,transport=transport,kind=ns.kind,include_archived=ns.include_archived)
   elif ns.cmd=="issue":o=issue(ns.repo,ns.number,transport=transport)

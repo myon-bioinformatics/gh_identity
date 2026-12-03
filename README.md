@@ -130,7 +130,7 @@ python gh_identity.py tree OWNER/REPO --recursive \
 ```
 
 The Python API is `tree(repo, ref="main", depth=1, exclude_dirs=(),
-exclude_files=(), transport="auto", timeout=30)`; `depth=None` means recursive.
+exclude_files=(), bulk=False, transport="auto", timeout=30)`; `depth=None` means recursive.
 It resolves the ref once, then reads tree metadata at that commit and the
 returned subtree SHAs. The output includes commit/tree SHA, full relative paths,
 kind, Git mode and object SHA. It never fetches file bodies, follows symlinks or
@@ -139,6 +139,12 @@ This feature is independent of the local history inspection work in merged PR #2
 
 Depth 1 means root entries, depth 2 adds their direct children. Directory rows
 include `expanded` to distinguish visited directories from depth boundaries.
+For a complete unfiltered inventory, opt into `tree(repo, ref=SHA, depth=None, bulk=True)`
+(or `tree OWNER/REPO --ref SHA --recursive --bulk`). It resolves the commit
+and its root tree SHA, then requests the recursive tree once (two API calls).
+The same mode/path/size validation and shared request budget apply. Truncation
+remains explicit; never use an incomplete tree to prove a path absent. The
+normal pruned traversal remains available for excluded/depth-limited queries.
 There are no implicit exclusions. Repeated `--exclude-dir`/`--exclude-file`
 options use case-sensitive Python fnmatch patterns: patterns without `/` match
 a basename at any depth; patterns containing `/` match the full relative path.
