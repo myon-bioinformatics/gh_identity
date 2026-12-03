@@ -4928,16 +4928,12 @@ def owner_repositories(owner, *, include_forks=False, transport="auto", timeout=
 
 
 def _repo_tree(full, branch, transport, timeout):
-    head = request("GET", f"repos/{full}/commits/{urllib.parse.quote(branch, safe='')}", transport=transport, timeout=timeout)
-    if not isinstance(head, dict) or not _is_sha(head.get("sha")):
-        raise Error("invalid_commit")
-    d = request("GET", f"repos/{full}/git/trees/{head['sha']}?recursive=1", transport=transport, timeout=timeout)
-    if not isinstance(d, dict) or not isinstance(d.get("tree"), list):
-        raise Error("invalid_tree_response")
-    files = {e["path"]: e["sha"] for e in d["tree"] if isinstance(e, dict) and e.get("type") == "blob"
-             and e.get("mode") in ("100644", "100755") and isinstance(e.get("path"), str) and isinstance(e.get("sha"), str)}
-    return head["sha"], files, d.get("truncated")
-
+    """Project regular files from a verified complete repository inventory."""
+    inventory = tree(full, branch, depth=None, bulk=True, transport=transport, timeout=timeout)
+    if not inventory["complete"] or inventory["truncated"]:
+        raise Error("truncated_tree")
+    files = {e["path"]: e["sha"] for e in inventory["entries"] if e["kind"] == "file"}
+    return inventory["commit_sha"], files
 
 def _repo_lock(full, ref, paths, lock_paths, transport, timeout):
     for lp in lock_paths:
@@ -4995,16 +4991,12 @@ def duplicate_files(owner, repos=None, *, ignore=DUPLICATE_IGNORE, extra_ignore=
     for t in targets:
         full = repo(f"{owner}/{t['name']}")
         try:
-            sha, files, truncated = _repo_tree(full, (heads or {}).get(full) or t["default_branch"] or "HEAD", transport, timeout)
-            if type(truncated) is not bool:
-                raise Error("invalid_tree_response")
-            if truncated:
-                raise Error("truncated_tree")
+            sha, files = _repo_tree(full, (heads or {}).get(full) or t["default_branch"] or "HEAD", transport, timeout)
             found_locks, lock_entries = _duplicate_repo_locks(full, sha, files, lock_paths, transport, timeout)
         except (Error, ValueError, json.JSONDecodeError) as e:
             errors.append({"repository": full, "detail": getattr(e, "code", str(e))})
             continue
-        scanned[full] = {"commit": sha, "files": len(files), "truncated": truncated,
+        scanned[full] = {"commit": sha, "files": len(files), "truncated": False,
                          "lock": found_locks[0] if found_locks else None, "lock_paths": found_locks,
                          "from_heads": full in (heads or {})}
         locks[full] = lock_entries
@@ -5272,7 +5264,7 @@ def enrollment_progress(owner, *, provider="myon-bioinformatics/gh_identity", so
             continue
         ref = (heads or {}).get(full) or t["default_branch"] or "HEAD"
         try:
-            sha, files, _ = _repo_tree(full, ref, transport, timeout)
+            sha, files = _repo_tree(full, ref, transport, timeout)
             lp, lock = _repo_lock(full, sha, files, lock_paths, transport, timeout)
         except (Error, ValueError, json.JSONDecodeError):
             errors += 1
@@ -7553,12 +7545,14 @@ def repo_name_files(owner, repos=None, *, parent=None, parent_ref="main", includ
                "vendor_locks": [], "other_lock_schemas": [], "flags": [], "details": {}}
         scanned.append(row)
         try:
-            commit, files, truncated = _repo_tree(full, branch, transport, timeout)
+            commit, files = _repo_tree(full, branch, transport, timeout)
         except Error as exc:
             row["error"] = exc.code
+            if exc.code == "truncated_tree":
+                row["truncated"] = True
             continue
         row["commit"] = commit
-        row["truncated"] = bool(truncated)
+        row["truncated"] = False
         row["files"] = files
         for path in sorted(p for p in files if p.rsplit("/", 1)[-1] == "vendor.lock.json"):
             row["vendor_locks"].append(path)
