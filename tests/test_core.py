@@ -366,10 +366,27 @@ class JobsTests(unittest.TestCase):
   with mock.patch.object(g,"request",return_value=data) as req:
    result=g.jobs("o/r",20,attempt=2)
    self.assertEqual(result["jobs"][0]["job_id"],91)
+   self.assertIsNone(result["jobs"][0]["created_at"])
+   self.assertIsNone(result["jobs"][0]["steps"][0]["started_at"])
    self.assertEqual(result["jobs"][0]["steps"][0]["number"],1)
    self.assertEqual(req.call_args.args,("GET","repos/o/r/actions/runs/20/attempts/2/jobs?per_page=100&page=1"))
    self.assertEqual(req.call_args.kwargs["transport"],"auto")
    self.assertTrue(0 < req.call_args.kwargs["timeout"] <= 30)
+ def test_exact_attempt_keeps_reported_timestamps_without_guessing(self):
+  data={"total_count":1,"jobs":[{"id":91,"run_id":20,"run_attempt":2,"head_sha":"a"*40,
+        "created_at":"2026-12-03T00:00:00Z","started_at":"2026-12-03T00:00:05Z",
+        "completed_at":"2026-12-03T00:00:12Z","steps":[
+        {"number":1,"name":"test","started_at":"2026-12-03T00:00:06Z","completed_at":"2026-12-03T00:00:11Z"},
+        {"number":2,"name":"skipped","status":"completed","conclusion":"skipped"}]}]}
+  with mock.patch.object(g,"request",return_value=data):
+   obs=g.jobs("o/r",20,attempt=2)
+  row=obs["jobs"][0]
+  self.assertEqual((obs["attempt"],row["created_at"],row["started_at"],row["completed_at"]),
+      (2,"2026-12-03T00:00:00Z","2026-12-03T00:00:05Z","2026-12-03T00:00:12Z"))
+  self.assertEqual(row["steps"][0]["started_at"],"2026-12-03T00:00:06Z")
+  self.assertEqual(row["steps"][0]["completed_at"],"2026-12-03T00:00:11Z")
+  self.assertIsNone(row["steps"][1]["started_at"])
+  self.assertIsNone(row["steps"][1]["completed_at"])
  def test_incomplete_response_fails(self):
   with mock.patch.object(g,"request",return_value={"total_count":2,"jobs":[]}):
    with self.assertRaises(g.Error):g.jobs("o/r",20)
