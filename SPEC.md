@@ -256,6 +256,9 @@ Compile alone cannot catch `from module import nonexistent_name`; import smoke i
 
 `workflow_run_discovery` resolves a workflow ID/path via `workflow()`, then uses the workflow-scoped Actions runs endpoint with branch/event server-side filters and an exact head SHA client-side filter. Limits are per operation. The result schema is `gh-identity-workflow-runs/1` with `runs`, `complete`, `truncated`, `limit_reason`, `pages_fetched` and `next_page`/`next_offset`. `max_items` may stop within a page: `next_page` and `next_offset` together identify the continuation position. No silent limit escalation or guaranteed snapshot isolation is promised. Authentication, timeouts, and byte limits may raise errors rather than return partial records.
 
+For time-scoped automatic observations, `created_from` and `created_before` (CLI `--created-from`, `--created-before`) accept two ordered offset-aware whole-second timestamps. The API uses GitHub's `created` range; the local result is half-open `[from, before)` and records normalized UTC bounds in `filters`. Returned creation times and requested workflow/branch/event/head must agree. The bounded query requires a stable `total_count` and matching raw coverage before it claims completeness; the 1,000-result GitHub search cap remains incomplete (`search_cap`, no continuation). A narrower window is required, not more pages. This does not prove schedule delivery or identify its cron occurrence, and repeated calls are not an immutable snapshot. See [GitHub REST workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow).
+
+
 Resume note: the CLI accepts `--start-offset N` together with `--start-page N`. A continuation is positional, not an immutable snapshot; newly inserted or deleted workflow runs may shift pages. Byte/time budget errors remain fail-closed and do not promise partial output.
 
 ## Optional repository inventory contract

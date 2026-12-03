@@ -1293,8 +1293,12 @@ def run_history(r,max_items=100,max_pages=10,head_sha=None,branch=None,event=Non
 
 def workflow_run_discovery(r, workflow_id, *, branch=None, head_sha=None, event=None,
                            max_items=100, max_pages=10, page_size=100, start_page=1, start_offset=0,
-                           transport="auto", timeout=30):
- """Find runs of one verified workflow with bounded, resumable pagination."""
+                           created_from=None, created_before=None, transport="auto", timeout=30):
+ """Find runs of one verified workflow with bounded, resumable pagination.
+
+ A supplied created window is UTC-normalized, half-open and completeness-checked.
+ The GitHub inclusive search boundary is checked again on every returned row.
+ """
  r=repo(r)
  for label,value in (("max_items",max_items),("max_pages",max_pages),("page_size",page_size),("start_page",start_page)):
   if type(value) is not int or value<1:raise ValueError("invalid "+label)
@@ -1305,11 +1309,22 @@ def workflow_run_discovery(r, workflow_id, *, branch=None, head_sha=None, event=
  for label,value in (("branch",branch),("event",event)):
   if value is not None and (not isinstance(value,str) or not value or any(c in value for c in "\r\n")):
    raise ValueError("invalid "+label)
+ window=None
+ if created_from is not None or created_before is not None:
+  start,end=_when(created_from),_when(created_before)
+  if (start is None or end is None or start.utcoffset() is None or end.utcoffset() is None
+      or start.microsecond or end.microsecond or start>=end):
+   raise ValueError("created window requires ordered offset-aware whole-second endpoints")
+  start,end=start.astimezone(timezone.utc),end.astimezone(timezone.utc)
+  window=(start,end)
+  created_from=start.isoformat().replace("+00:00","Z")
+  created_before=end.isoformat().replace("+00:00","Z")
  info=workflow(r,workflow_id,transport=transport,timeout=timeout)
  wid=info.get("id")
  if type(wid) is not int or wid<1:raise Error("invalid_workflow_identity")
  if str(workflow_id).isdigit() and str(wid)!=str(workflow_id):raise Error("workflow_identity_mismatch")
  rows=[];page=start_page;fetched=0;exhausted=False;seen=set();offset=start_offset;next_offset=0
+ total=None;scanned=(start_page-1)*page_size+start_offset;search_cap=False
  while fetched<max_pages and len(rows)<max_items:
   query={"per_page":str(page_size),"page":str(page)}
   if branch is not None:query["branch"]=branch
@@ -1317,11 +1332,18 @@ def workflow_run_discovery(r, workflow_id, *, branch=None, head_sha=None, event=
   # Without this the API returns every run and the client filter pages
   # through megabytes until bytes_limit; the client check below still verifies.
   if head_sha is not None:query["head_sha"]=head_sha
+  if window is not None:query["created"]=created_from+".."+created_before
   path=f"repos/{r}/actions/workflows/{wid}/runs?"+urllib.parse.urlencode(query)
   data,_headers=_page(path,transport=transport,timeout=timeout)
   if not isinstance(data,dict) or not isinstance(data.get("workflow_runs"),list):raise Error("invalid_json")
   batch=data["workflow_runs"]
   if len(batch)>page_size:raise Error("invalid_json")
+  if window is not None:
+   count=data.get("total_count")
+   if type(count) is not int or count<0 or (total is not None and count!=total):
+    raise Error("pagination_incomplete")
+   total=count
+   search_cap=total>=1000
   if offset and len(batch)<offset:raise Error("stale_continuation")
   _BUDGET.get().charge("items",len(batch))
   fetched+=1
@@ -1333,6 +1355,17 @@ def workflow_run_discovery(r, workflow_id, *, branch=None, head_sha=None, event=
    key=(item["id"],item["run_attempt"])
    if key in seen:raise Error("duplicate_run_identity")
    seen.add(key)
+   scanned+=1
+   if window is not None:
+    observed=_when(item.get("created_at"))
+    if (observed is None or observed.utcoffset() is None
+        or observed<window[0] or observed>window[1]):
+     raise Error("created_filter_mismatch")
+    if ((head_sha is not None and item.get("head_sha")!=head_sha)
+        or (branch is not None and item.get("head_branch")!=branch)
+        or (event is not None and item.get("event")!=event)):
+     raise Error("run_scope_mismatch")
+    if observed==window[1]:continue  # Inclusive REST endpoint; half-open caller scope.
    if head_sha is not None and item.get("head_sha")!=head_sha:continue
    if branch is not None and item.get("head_branch")!=branch:continue
    if event is not None and item.get("event")!=event:continue
@@ -1350,12 +1383,16 @@ def workflow_run_discovery(r, workflow_id, *, branch=None, head_sha=None, event=
   if len(batch)<page_size:
    exhausted=True
    break
+ if window is not None:
+  if exhausted and not search_cap and scanned!=total:raise Error("pagination_incomplete")
+  if search_cap:exhausted=False
  return {"schema":"gh-identity-workflow-runs/1","repository":r,"workflow_id":wid,
   "workflow_path":info.get("path"),"runs":rows,"count":len(rows),
   "pages_fetched":fetched,"complete":exhausted,"truncated":not exhausted,
-  "limit_reason":None if exhausted else ("max_items" if len(rows)>=max_items else "max_pages"),
-  "next_page":None if exhausted else page,"next_offset":None if exhausted else next_offset,
-  "filters":{"branch":branch,"head_sha":head_sha,"event":event}}
+  "limit_reason":None if exhausted else ("search_cap" if search_cap else "max_items" if len(rows)>=max_items else "max_pages"),
+  "next_page":None if exhausted or search_cap else page,"next_offset":None if exhausted or search_cap else next_offset,
+  "filters":{"branch":branch,"head_sha":head_sha,"event":event,
+             **({"created_from":created_from,"created_before":created_before} if window is not None else {})}}
 
 
 def runs(r,limit=20,transport="auto",timeout=30):
@@ -7701,7 +7738,7 @@ def _cli_parser():
  for command in ("inline-comments","review-threads","review-observations"):
   x=s.add_parser(command);x.add_argument("repo",help="OWNER/REPO");x.add_argument("number",type=int,help="PR number");x.add_argument("--limit",type=int,default=100,help="most items returned (default: %(default)s)");x.add_argument("--page-limit",type=int,default=10,help="most API pages read (default: %(default)s)")
  x=s.add_parser("workflows",help="list Actions workflows of one repository (read-only)");x.add_argument("repo",help="OWNER/REPO");x.add_argument("--limit",type=int,default=100,help="most workflows returned (default: %(default)s)");x.add_argument("--page-limit",type=int,default=10,help="most API pages read (default: %(default)s)");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
- x=s.add_parser("workflow-runs");x.add_argument("repo",help="OWNER/REPO");x.add_argument("workflow_id",help="workflow ID or file name");x.add_argument("--branch",help="only runs on this branch");x.add_argument("--head-sha",help="only runs of this 40-hex head SHA");x.add_argument("--event",help="only runs of this event, e.g. push or pull_request");x.add_argument("--limit",type=int,default=100,help="most runs returned (default: %(default)s)");x.add_argument("--page-limit",type=int,default=10,help="most API pages read (default: %(default)s)");x.add_argument("--page-size",type=int,default=100,help="runs per API page, at most 100 (default: %(default)s)");x.add_argument("--start-page",type=int,default=1,help="API page to resume from (default: %(default)s)");x.add_argument("--start-offset",type=int,default=0,help="row in --start-page to resume from (default: %(default)s)");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
+ x=s.add_parser("workflow-runs");x.add_argument("repo",help="OWNER/REPO");x.add_argument("workflow_id",help="workflow ID or file name");x.add_argument("--branch",help="only runs on this branch");x.add_argument("--head-sha",help="only runs of this 40-hex head SHA");x.add_argument("--event",help="only runs of this event, e.g. push or pull_request");x.add_argument("--created-from",help="inclusive offset-aware creation timestamp");x.add_argument("--created-before",help="exclusive offset-aware creation timestamp");x.add_argument("--limit",type=int,default=100,help="most runs returned (default: %(default)s)");x.add_argument("--page-limit",type=int,default=10,help="most API pages read (default: %(default)s)");x.add_argument("--page-size",type=int,default=100,help="runs per API page, at most 100 (default: %(default)s)");x.add_argument("--start-page",type=int,default=1,help="API page to resume from (default: %(default)s)");x.add_argument("--start-offset",type=int,default=0,help="row in --start-page to resume from (default: %(default)s)");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
  x=s.add_parser("runs",help="recent Actions workflow runs; supports --branch, --head-sha, --event, --exclude-event, --limit, --text");x.add_argument("repo",help="OWNER/REPO");x.add_argument("--branch",help="only runs on this branch");x.add_argument("--head-sha",help="only runs of this 40-hex head SHA");x.add_argument("--event",help="only runs of this event, e.g. push or pull_request");x.add_argument("--exclude-event",action="append",default=[],help="drop runs of this event (repeatable)");x.add_argument("--limit",type=int,default=20,help="most runs returned (default: %(default)s)");x.add_argument("--page-limit",type=int,default=10,help="most API pages read (default: %(default)s)");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
  x=s.add_parser("head-runs");x.add_argument("repo",help="OWNER/REPO");x.add_argument("head_sha",help="40-hex head SHA");x.add_argument("--event",help="only runs of this event, e.g. push or pull_request");x.add_argument("--exclude-event",action="append",default=[],help="e.g. dynamic (Copilot code review runs)");x.add_argument("--limit",type=int,default=100,help="most runs returned (default: %(default)s)");x.add_argument("--page-limit",type=int,default=10,help="most API pages read (default: %(default)s)");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
  x=s.add_parser("artifacts");x.add_argument("repo",help="OWNER/REPO");x.add_argument("run_id",type=int,help="Actions run ID")
@@ -7825,7 +7862,7 @@ def _main(argv=None):
   elif ns.cmd in ("inline-comments","review-threads","review-observations"):
    o={"inline-comments":inline_comments,"review-threads":review_threads,"review-observations":review_observations}[ns.cmd](ns.repo,ns.number,max_items=ns.limit,max_pages=ns.page_limit,transport=transport)
   elif ns.cmd=="workflows":o=workflows(ns.repo,max_items=ns.limit,max_pages=ns.page_limit,transport=transport)
-  elif ns.cmd=="workflow-runs":o=workflow_run_discovery(ns.repo,ns.workflow_id,branch=ns.branch,head_sha=ns.head_sha,event=ns.event,max_items=ns.limit,max_pages=ns.page_limit,page_size=ns.page_size,start_page=ns.start_page,start_offset=ns.start_offset,transport=transport)
+  elif ns.cmd=="workflow-runs":o=workflow_run_discovery(ns.repo,ns.workflow_id,branch=ns.branch,head_sha=ns.head_sha,event=ns.event,created_from=ns.created_from,created_before=ns.created_before,max_items=ns.limit,max_pages=ns.page_limit,page_size=ns.page_size,start_page=ns.start_page,start_offset=ns.start_offset,transport=transport)
   elif ns.cmd=="runs":
    if ns.head_sha is not None and not re.fullmatch(r"[0-9a-fA-F]{40}",ns.head_sha):raise ValueError("invalid head_sha")
    if ns.branch or ns.head_sha or ns.event or ns.exclude_event or ns.limit>100:
