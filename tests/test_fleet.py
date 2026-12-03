@@ -92,10 +92,19 @@ def test_parent_workflow_uses_refs_are_reviewed_commit():
     assert refs.count(PARENT_CI_ACTION_PIN) == 2
     for workflow, action in (
         ("ci.yml", "classify-changes"),
-        ("python-result-parity.yml", "compare-python-results"),
+        ("ci.yml", "compare-python-results"),
     ):
         text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
         assert f"uses: {fleet.PARENT}/.github/actions/{action}@{PARENT_CI_ACTION_PIN}\n" in text
+
+
+def test_python_result_parity_is_in_main_ci_only():
+    assert not (ROOT / ".github/workflows/python-result-parity.yml").exists()
+    job = job_text(".github/workflows/ci.yml", "python-result-parity")
+    assert "github.event_name == 'pull_request' || github.event_name == 'push'" in job
+    assert 'candidate-versions: "3.12"' in job
+    assert "compare-python-results@" + PARENT_CI_ACTION_PIN in job
+    assert '"vendor-lock-check","--ci-check"' in job
 
 
 def test_parent_vendor_ci_uses_only_automatic_main_resolution():
