@@ -127,22 +127,12 @@ jobs:
           {
             echo "- Vendor hash check: ${mode}"
           } >> "$GITHUB_STEP_SUMMARY"
-          hash_check() {
-            if python -S .vendor-sync-tools/vendor_sync.py check --manifest vendor.lock.json; then
-              return 0
-            fi
-            if [[ "$strict" == "1" ]]; then
-              echo "Vendor hash check failed" >&2
-              exit 1
-            fi
-            echo "::warning::Vendor hash check failed (report-only for this event)"
-            return 1
-          }
-          if hash_check; then
+          # recreate verifies the baseline and final bytes. Only PR/report-only
+          # needs a separate baseline check to decide whether to skip recreation.
+          if [[ "$strict" == "1" ]] || python -S .vendor-sync-tools/vendor_sync.py check --manifest vendor.lock.json; then
             python -S .vendor-sync-tools/vendor_sync.py recreate --manifest vendor.lock.json
-            if ! hash_check; then
-              : # report-only: keep the workflow non-blocking for a post-recreate hash warning
-            fi
+          else
+            echo "::warning::Vendor hash check failed (report-only for this event)"
           fi
 
   test:

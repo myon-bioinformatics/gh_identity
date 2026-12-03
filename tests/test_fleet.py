@@ -179,6 +179,53 @@ python() {
     assert result.stdout.splitlines() == expected
 
 
+
+@pytest.mark.parametrize(("event", "ref", "check_rc", "recreate_rc", "same_sha", "calls", "rc"), [
+    ("push", "refs/heads/main", 0, 0, True, ["recreate"], 0),
+    ("schedule", "refs/heads/main", 0, 1, True, ["recreate"], 1),
+    ("push", "refs/heads/main", 1, 1, True, ["recreate"], 1),
+    ("pull_request", "refs/pull/1/merge", 0, 0, True, ["check", "recreate"], 0),
+    ("pull_request", "refs/pull/1/merge", 1, 0, True, ["check"], 0),
+    ("pull_request", "refs/pull/1/merge", 0, 1, True, ["check", "recreate"], 1),
+    ("push", "refs/heads/main", 0, 0, False, [], 1),
+])
+def test_vendor_recreate_event_contract(tmp_path, event, ref, check_rc, recreate_rc, same_sha, calls, rc):
+    job = job_text(".github/workflows/ci.yml", "vendor-locked")
+    body = job.split("- name: Verify and recreate locked vendor snapshot\n", 1)[1].split("      - name:", 1)[0]
+    script = dedent(body.split("        run: |\n", 1)[1])
+    tool = tmp_path / ".vendor-sync-tools" / "vendor_sync.py"
+    tool.parent.mkdir()
+    tool.touch()
+    summary = tmp_path / "summary"
+    launcher = r"""
+git() { printf '%s\n' "$ACTUAL_SHA"; }
+python() {
+  printf '%s\n' "$3"
+  case "$3" in
+    check) return "$CHECK_RC" ;;
+    recreate) return "$RECREATE_RC" ;;
+    *) return 99 ;;
+  esac
+}
+"""
+    result = subprocess.run(
+        ["bash", "-c", launcher + script], cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
+             "EXPECTED_SHA": "a" * 40, "ACTUAL_SHA": ("a" if same_sha else "b") * 40,
+             "CHECK_RC": str(check_rc), "RECREATE_RC": str(recreate_rc),
+             "GITHUB_STEP_SUMMARY": str(summary)},
+    )
+    assert result.returncode == rc, result.stderr
+    lines = result.stdout.splitlines()
+    assert [line for line in lines if line in ("check", "recreate")] == calls
+    assert any("::warning::" in line for line in lines) == (same_sha and event == "pull_request" and check_rc != 0)
+    if same_sha:
+        mode = "report-only" if event == "pull_request" else "strict"
+        assert f"Vendor hash check: {mode}" in summary.read_text(encoding="utf-8")
+    else:
+        assert not summary.exists()
+
+
 @pytest.mark.parametrize("optimized", [False, True], ids=["normal", "optimized"])
 @pytest.mark.parametrize("mismatch", [False, True], ids=["same", "mismatch"])
 def test_benchmark_parity_in_both_interpreter_modes(optimized, mismatch):
