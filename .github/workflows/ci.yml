@@ -5,13 +5,6 @@ on:
   pull_request:
   schedule:
     - cron: "30 7 * * 1"
-  workflow_dispatch:
-    inputs:
-      parent_ref:
-        description: "Parent ref for the shared vendor tool. Empty resolves latest main."
-        required: false
-        default: ""
-        type: string
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -61,7 +54,6 @@ jobs:
       - name: Resolve parent main
         id: parent
         env:
-          PARENT_REF_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.parent_ref || '' }}
           # 🔑 without a token the API allows 60 requests an hour per runner IP (shared): 403 now and then
           GITHUB_TOKEN: ${{ github.token }}
         shell: bash
@@ -70,7 +62,6 @@ jobs:
           parent="myon-bioinformatics/myon-bioinformatics"
           expected_id="638801160"
           remote="https://github.com/${parent}.git"
-          override="${PARENT_REF_OVERRIDE:-}"
           python -S - "$parent" "$expected_id" <<'PY'
           import json
           import os
@@ -110,25 +101,7 @@ jobs:
           if page_id != expected or page_name != parent:
               raise SystemExit("parent repository id mismatch on public page")
           PY
-          if [[ -n "$override" ]]; then
-            if [[ ! "$override" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-              echo "Rejected parent ref override" >&2
-              exit 1
-            fi
-            requested="$override"
-            source_label="workflow_dispatch override"
-          else
-            requested="main"
-            source_label="refs/heads/main"
-          fi
-          if [[ "$requested" =~ ^[0-9a-fA-F]{40}$ ]]; then
-            sha="$(printf '%s' "$requested" | tr '[:upper:]' '[:lower:]')"
-          else
-            sha="$(git ls-remote "$remote" "refs/heads/${requested}" | awk 'NR==1 { print $1 }')"
-            if [[ -z "$sha" ]]; then
-              sha="$(git ls-remote "$remote" "refs/tags/${requested}^{}" | awk 'NR==1 { print $1 }')"
-            fi
-          fi
+          sha="$(git ls-remote "$remote" "refs/heads/main" | awk 'NR==1 { print $1 }')"
           if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Could not resolve parent ref to a commit SHA" >&2
             exit 1
@@ -138,7 +111,7 @@ jobs:
             echo "### Shared vendor tool"
             echo ""
             echo "- Resolved parent SHA: ${sha}"
-            echo "- Source: ${source_label}"
+            echo "- Source: refs/heads/main"
             echo "- Repository id: ${expected_id}"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Fetch shared vendor tool

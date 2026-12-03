@@ -98,6 +98,22 @@ def test_parent_workflow_uses_refs_are_reviewed_commit():
         assert f"uses: {fleet.PARENT}/.github/actions/{action}@{PARENT_CI_ACTION_PIN}\n" in text
 
 
+def test_parent_vendor_ci_uses_only_automatic_main_resolution():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    triggers = workflow.split("\nconcurrency:", 1)[0]
+    for event in ("push", "pull_request", "schedule"):
+        assert re.search(r"(?m)^  " + event + r":", triggers)
+    assert "workflow_dispatch:" not in triggers
+    job = job_text(".github/workflows/ci.yml", "vendor-locked")
+    assert 'git ls-remote "$remote" "refs/heads/main"' in job
+    assert 'refs/tags/' not in job
+    assert "PARENT_REF_OVERRIDE" not in job
+    assert "parent repository id mismatch" in job
+    assert 'ref: ${{ steps.parent.outputs.sha }}' in job
+    assert 'Fetched parent commit does not match the resolved SHA' in job
+    assert 'python -S .vendor-sync-tools/vendor_sync.py check --manifest vendor.lock.json' in job
+
+
 class TestCIPythonSetup(unittest.TestCase):
     def test_python_support_metadata_and_ci_agree(self):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
