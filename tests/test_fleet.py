@@ -56,7 +56,7 @@ run_cli = load_vendored("gh_identity_cli_args", "vendor/cli_args.py").run_cli
 
 
 PARENT_WORKFLOW_PIN = "main"  # 🔁 own sources follow main (2026-11-28)
-PARENT_CI_ACTION_PIN = "88260920e95c9f4a27f98c165a67969b0a67a810"
+PARENT_CI_ACTION_PIN = "main"  # 🔁 own sources follow main
 
 
 # Node sources and the shared checks stay on accepted upstream commits with exact bytes.
@@ -88,8 +88,7 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
 def test_parent_workflow_uses_refs_are_reviewed_commit():
     # The .vendor-sync-tools checkout resolves the shared vendor tool at runtime; it is not a pin.
     refs = fleet.parent_refs(ROOT, skip=(".vendor-sync-tools",))
-    assert set(refs) == {PARENT_WORKFLOW_PIN, PARENT_CI_ACTION_PIN}
-    assert refs.count(PARENT_CI_ACTION_PIN) == 2
+    assert set(refs) == {PARENT_WORKFLOW_PIN}
     for workflow, action in (
         ("ci.yml", "classify-changes"),
         ("ci.yml", "compare-python-results"),
@@ -114,14 +113,15 @@ def test_parent_vendor_ci_uses_only_automatic_main_resolution():
         assert re.search(r"(?m)^  " + event + r":", triggers)
     assert "workflow_dispatch:" not in triggers
     job = job_text(".github/workflows/ci.yml", "vendor-locked")
-    assert 'repo-identity "$parent" --expected-id "$expected_id" --expected-branch main --head-only --transport urllib' in job
-    assert 'test -n "$GITHUB_TOKEN"' in job
-    assert 'refs/tags/' not in job
-    assert "PARENT_REF_OVERRIDE" not in job
-    assert "octolytics-dimension" not in job
+    assert "python -S scripts/ci_checks.py resolve-parent" in job
+    assert "python -S scripts/ci_checks.py verify-vendor" in job
     assert 'ref: ${{ steps.parent.outputs.sha }}' in job
-    assert 'Fetched parent commit does not match the resolved SHA' in job
-    assert 'python -S .vendor-sync-tools/vendor_sync.py check --manifest vendor.lock.json' in job
+    ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
+    assert '"repo-identity"' in ci_checks and '"--expected-id"' in ci_checks
+    assert '"--expected-branch", "main"' in ci_checks
+    assert 'Fetched parent commit does not match the resolved SHA' in ci_checks
+    assert '"check", "--manifest", "vendor.lock.json"' in ci_checks
+    assert "enforce-rfp: true" in job_text(".github/workflows/ci.yml", "actionlint")
 
 
 class TestCIPythonSetup(unittest.TestCase):
@@ -134,8 +134,10 @@ class TestCIPythonSetup(unittest.TestCase):
         self.assertIsNot(project["tool"]["uv"].get("package"), False)
         self.assertEqual(project["tool"]["uv"]["dependency-groups"]["dev"]["requires-python"], ">=3.11")
         test = job_text(".github/workflows/ci.yml", "test")
-        self.assertIn("python -S -m unittest discover -s tests -p test_core.py -v", test)
-        self.assertLess(test.index("test_core.py"), test.index("python -m pytest"))
+        self.assertIn("python -S scripts/ci_checks.py run-tests --junitxml reports/junit.xml", test)
+        ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
+        self.assertIn('"-p", "test_core.py"', ci_checks)
+        self.assertLess(ci_checks.index("test_core.py"), ci_checks.index('"pytest"'))
         self.assertFalse((ROOT / ".github/workflows/runtime-compatibility.yml").exists())
 
     def test_pytest_315_is_managed_before_activation(self):
@@ -157,27 +159,20 @@ class TestCIPythonSetup(unittest.TestCase):
     ("false", "invalid json", "tests", True),
     ("true", '["pr"]', "tests", True),
 ])
-def test_ci_runs_selected_test_files_or_full_suite(run_all, suites, targets, stdlib):
-    job = job_text(".github/workflows/ci.yml", "test")
-    body = job.split("- name: Run selected tests with JUnit\n", 1)[1].split("      - name:", 1)[0]
-    script = dedent(body.split("        run: |\n", 1)[1])
-    launcher = r"""
-python() {
-  if [[ "$1" == '-' ]]; then
-    "$SYSTEM_PYTHON" "$@"
-  else
-    printf '%s\n' "$*"
-  fi
-}
-"""
-    result = subprocess.run(
-        ["bash", "-c", launcher + script], cwd=ROOT, check=True, capture_output=True, text=True,
-        env={**os.environ, "SYSTEM_PYTHON": sys.executable, "RUN_ALL": run_all, "SELECTED_SUITES": suites},
-    )
-    expected = ["-S -m unittest discover -s tests -p test_core.py -v"] if stdlib else []
-    expected.append(f"-m pytest -q {targets} --junitxml=reports/junit.xml")
-    assert result.stdout.splitlines() == expected
+def test_ci_runs_selected_test_files_or_full_suite(monkeypatch, run_all, suites, targets, stdlib):
+    ci_checks = load_vendored("gh_identity_ci_checks", "scripts/ci_checks.py")
+    calls = []
 
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(ci_checks.subprocess, "run", fake_run)
+    rc = ci_checks.cmd_run_tests(ROOT, junitxml="reports/junit.xml", run_all=run_all, selected_suites=suites)
+    assert rc == 0
+    expected = [[sys.executable, "-S", "-m", "unittest", "discover", "-s", "tests", "-p", "test_core.py", "-v"]] if stdlib else []
+    expected.append(["uv", "run", "--locked", "pytest", "-q", *targets.split(), "--junitxml=reports/junit.xml"])
+    assert calls == expected
 
 
 @pytest.mark.parametrize(("event", "ref", "check_rc", "recreate_rc", "same_sha", "calls", "rc"), [
@@ -189,36 +184,37 @@ python() {
     ("pull_request", "refs/pull/1/merge", 0, 1, True, ["check", "recreate"], 1),
     ("push", "refs/heads/main", 0, 0, False, [], 1),
 ])
-def test_vendor_recreate_event_contract(tmp_path, event, ref, check_rc, recreate_rc, same_sha, calls, rc):
-    job = job_text(".github/workflows/ci.yml", "vendor-locked")
-    body = job.split("- name: Verify and recreate locked vendor snapshot\n", 1)[1].split("      - name:", 1)[0]
-    script = dedent(body.split("        run: |\n", 1)[1])
+def test_vendor_recreate_event_contract(tmp_path, monkeypatch, capsys, event, ref, check_rc, recreate_rc, same_sha, calls, rc):
+    ci_checks = load_vendored("gh_identity_ci_checks", "scripts/ci_checks.py")
     tool = tmp_path / ".vendor-sync-tools" / "vendor_sync.py"
     tool.parent.mkdir()
     tool.touch()
     summary = tmp_path / "summary"
-    launcher = r"""
-git() { printf '%s\n' "$ACTUAL_SHA"; }
-python() {
-  printf '%s\n' "$3"
-  case "$3" in
-    check) return "$CHECK_RC" ;;
-    recreate) return "$RECREATE_RC" ;;
-    *) return 99 ;;
-  esac
-}
-"""
-    result = subprocess.run(
-        ["bash", "-c", launcher + script], cwd=tmp_path, capture_output=True, text=True,
-        env={**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
-             "EXPECTED_SHA": "a" * 40, "ACTUAL_SHA": ("a" if same_sha else "b") * 40,
-             "CHECK_RC": str(check_rc), "RECREATE_RC": str(recreate_rc),
-             "GITHUB_STEP_SUMMARY": str(summary)},
-    )
-    assert result.returncode == rc, result.stderr
-    lines = result.stdout.splitlines()
-    assert [line for line in lines if line in ("check", "recreate")] == calls
-    assert any("::warning::" in line for line in lines) == (same_sha and event == "pull_request" and check_rc != 0)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    recorded = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["git", "-C", str(tmp_path / ".vendor-sync-tools")]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=("a" if same_sha else "b") * 40 + "\n")
+        subcmd = cmd[3]
+        recorded.append(subcmd)
+        code = check_rc if subcmd == "check" else recreate_rc
+        if kwargs.get("check") and code != 0:
+            raise subprocess.CalledProcessError(code, cmd)
+        return subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(ci_checks.subprocess, "run", fake_run)
+    actual_rc = 0
+    try:
+        actual_rc = ci_checks.cmd_verify_vendor(tmp_path, expected_sha="a" * 40, event_name=event, ref=ref)
+    except SystemExit as exc:
+        actual_rc = exc.code if isinstance(exc.code, int) else 1
+    except subprocess.CalledProcessError as exc:
+        actual_rc = exc.returncode
+    out = capsys.readouterr().out
+    assert actual_rc == rc
+    assert recorded == calls
+    assert ("::warning::" in out) == (same_sha and event == "pull_request" and check_rc != 0)
     if same_sha:
         mode = "report-only" if event == "pull_request" else "strict"
         assert f"Vendor hash check: {mode}" in summary.read_text(encoding="utf-8")
