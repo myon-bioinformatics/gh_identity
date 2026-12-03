@@ -1862,3 +1862,47 @@ class BulkTreeTests(unittest.TestCase):
    with mock.patch.object(g,"request",side_effect=[{"sha":commit,"commit":{"tree":{"sha":tree}}},doc]):
     with self.assertRaises(g.Error) as cm:g.tree("o/r",commit,depth=None,bulk=True)
   self.assertEqual(cm.exception.code,"items_limit")
+
+
+def test_strict_repository_identity_exact_branch_and_cli(capsys):
+    identity = {"id": 638801160, "full_name": "me/pub", "visibility": "public",
+                "private": False, "archived": False, "default_branch": "main"}
+    ref = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": M3_identity_api}}
+    routes = {"repos/me/pub": identity, "repos/me/pub/git/ref/heads/main": ref}
+    calls = []
+    def fake(method, path, **kw):
+        calls.append(path)
+        return routes[path]
+    with g.request_stub(fake):
+        assert g.main(["repo-identity", "me/pub", "--expected-id", "638801160",
+                       "--expected-branch", "main", "--head-only"]) == 0
+    assert capsys.readouterr().out.strip() == M3_identity_api
+    assert calls == ["repos/me/pub", "repos/me/pub/git/ref/heads/main"]
+
+
+@pytest.mark.parametrize("change", [
+    {"id": 1}, {"id": True}, {"full_name": "me/other"}, {"full_name": None},
+    {"visibility": "private", "private": True}, {"visibility": None},
+    {"archived": True}, {"archived": None}, {"default_branch": "other"},
+])
+def test_strict_repository_identity_rejects_unverified_metadata(change):
+    identity = {"id": 638801160, "full_name": "me/pub", "visibility": "public",
+                "private": False, "archived": False, "default_branch": "main", **change}
+    def fake(method, path, **kw):
+        assert path == "repos/me/pub", "must reject before reading branch"
+        return identity
+    with g.request_stub(fake), pytest.raises(g.Error):
+        g.repo_identity("me/pub", expected_id=638801160, expected_branch="main")
+
+
+@pytest.mark.parametrize("ref", [
+    {"ref": "refs/tags/main", "object": {"type": "commit", "sha": M3_identity_api}},
+    {"ref": "refs/heads/main", "object": {"type": "blob", "sha": M3_identity_api}},
+    {"ref": "refs/heads/main", "object": {"type": "commit", "sha": "0"*40}},
+])
+def test_strict_repository_identity_rejects_invalid_branch_object(ref):
+    identity = {"id": 638801160, "full_name": "me/pub", "visibility": "public",
+                "private": False, "archived": False, "default_branch": "main"}
+    with g.request_stub(lambda m,p,**kw: identity if p == "repos/me/pub" else ref):
+        with pytest.raises(g.Error):
+            g.repo_identity("me/pub", expected_id=638801160, expected_branch="main")

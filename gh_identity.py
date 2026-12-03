@@ -6497,12 +6497,18 @@ def request_stub(handler, calls=None):
         _REQUEST.reset(token)
 
 
-def repo_identity(repository, *, transport="auto", timeout=30):
+def repo_identity(repository, *, expected_id=None, expected_branch=None, transport="auto", timeout=30):
     """Repository identity (public, including archived): id, visibility, archived, fork, default branch, head SHA.
 
     Non-public repositories raise Error(not_public). Read-only.
+    Supply both expected_id and expected_branch for a strict canonical public,
+    non-archived repository and exact branch ref suitable for CI checkout.
     """
     r = repo(repository)
+    strict = expected_id is not None or expected_branch is not None
+    if strict and (type(expected_id) is not int or expected_id <= 0
+                   or not isinstance(expected_branch, str) or not expected_branch):
+        raise ValueError("expected positive repository id and branch together")
     d = request("GET", f"repos/{r}", transport=transport, timeout=timeout)
     if not isinstance(d, dict):
         raise Error("invalid_repository")
@@ -6512,7 +6518,18 @@ def repo_identity(repository, *, transport="auto", timeout=30):
     branch = d.get("default_branch")
     if not isinstance(branch, str) or not branch:
         raise Error("no_default_branch")
-    head = request("GET", f"repos/{r}/commits/{urllib.parse.quote(branch, safe='')}", transport=transport, timeout=timeout)
+    if strict:
+        if (type(d.get("id")) is not int or d["id"] != expected_id
+                or d.get("full_name") != r or d.get("visibility") != "public"
+                or d.get("private") is not False or d.get("archived") is not False
+                or branch != expected_branch):
+            raise Error("repository_identity_mismatch")
+        ref = branch_ref(r, expected_branch, transport=transport, timeout=timeout)
+        if ref["exists"] is not True or not _pinned_commit_ref(ref["sha"]):
+            raise Error("invalid_ref")
+        head = {"sha": ref["sha"]}
+    else:
+        head = request("GET", f"repos/{r}/commits/{urllib.parse.quote(branch, safe='')}", transport=transport, timeout=timeout)
     if not isinstance(head, dict) or not _is_sha(head.get("sha")):
         raise Error("invalid_commit")
     return {"schema": "gh-identity-repo-identity/1", "write": False, "repository": r, "repository_id": d.get("id"),
@@ -7700,7 +7717,7 @@ def _cli_parser():
  x=s.add_parser("enrollment-progress",help="per public consumer: provider file in vendor lock, pin, stale, first-parent (read-only)");x.add_argument("--owner",required=True,help="GitHub user or organization");x.add_argument("--provider",default="myon-bioinformatics/gh_identity",help="repository that provides the file (default: %(default)s)");x.add_argument("--source",default="gh_identity.py",help="file path in --provider (default: %(default)s)");x.add_argument("--repos",help="comma-separated repository names (default: all public ones)");x.add_argument("--heads",help="child-heads/1 JSON whose pins are read instead of default branches");x.add_argument("--include-forks",action="store_true",help="include forked repositories")
  x=s.add_parser("duplicate-files",help="same basename across an owner's repositories, with vendor-lock provenance (read-only)");x.add_argument("--owner",required=True,help="GitHub user or organization");x.add_argument("--repos",help="comma-separated names (default: public, non-archived, non-fork repos owned by --owner)");x.add_argument("--ignore",action="append",default=[],metavar="GLOB",help="additional basename/path patterns to ignore");x.add_argument("--no-default-ignore",action="store_true",help="do not skip the usual shared files (LICENSE, README …)");x.add_argument("--include-forks",action="store_true",help="include forked repositories");x.add_argument("--min-repos",type=int,default=2,help="report a basename found in at least this many repositories (default: %(default)s)");x.add_argument("--heads",help="child-heads.json: scan the recorded commits");x.add_argument("--markdown",action="store_true",help="Markdown summary (for GITHUB_STEP_SUMMARY) instead of JSON");x.add_argument("--top",type=int,default=30,help="groups shown with --markdown")
  x=s.add_parser("pin-audit",help="audit commit pins (workflows, vendor locks, parent-pr.ref.json; optional markdown) with plain git (read-only, no token)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--json",action="append",dest="json_globs",metavar="GLOB",help="JSON glob to scan for pins (repeatable; default: the built-in globs)");x.add_argument("--only",action="append",metavar="OWNER",help="audit pins to repositories of this owner only (repeatable)");x.add_argument("--repo",action="append",default=None,metavar="OWNER/REPO",help="only pins of these repositories (repeatable; blank is unset)");x.add_argument("--require-merge-commit",action="store_true",help="first-parent pin must be a merge; unknown parent count is unknown_parents");x.add_argument("--include-markdown",action="store_true",help="also read README.md and docs/**/*.md for SHAs tied to OWNER/REPO");x.add_argument("--remote-base",default="https://github.com/",help="URL prefix that OWNER/REPO is appended to for git (default: %(default)s)");x.add_argument("--git-timeout",type=float,default=300,help="seconds allowed for git (default: %(default)s)");x.add_argument("--text",action="store_true",help="one line per pinned commit")
- x=s.add_parser("repo-identity",help="public repository id, visibility, default branch, head SHA (read-only)");x.add_argument("repository",help="OWNER/REPO")
+ x=s.add_parser("repo-identity",help="public repository id, visibility, default branch, head SHA (read-only)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("--expected-id",type=positive);x.add_argument("--expected-branch");x.add_argument("--head-only",action="store_true",help="emit only the strictly verified branch SHA")
  x=s.add_parser("owner-repositories",help="public repositories of a user or org (read-only; no hard-coded names)");x.add_argument("owner",help="GitHub user or organization");x.add_argument("--kind",choices=("auto","user","org"),default="auto",help="owner type; auto asks the API (default: %(default)s)");x.add_argument("--include-forks",action="store_true",help="include forked repositories");x.add_argument("--include-archived",action="store_true",help="include archived repositories")
  x=s.add_parser("pr-identity",help="PR state, head/base SHAs, merge_commit_sha, repository_id (read-only)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("number",type=int,help="PR number")
  x=s.add_parser("commit-pulls",help="pull requests associated with a commit (read-only)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("sha",help="commit SHA")
@@ -7807,7 +7824,9 @@ def _main(argv=None):
   elif ns.cmd=="duplicate-files":
    if ns.min_repos<2:raise ValueError("--min-repos must be at least 2")
    o=duplicate_files(ns.owner,[x.strip() for x in ns.repos.split(",") if x.strip()] if ns.repos else None,ignore=() if ns.no_default_ignore else DUPLICATE_IGNORE,extra_ignore=ns.ignore,min_repos=ns.min_repos,include_forks=ns.include_forks,heads=load_child_heads(ns.heads) if ns.heads else None,transport=transport)
-  elif ns.cmd=="repo-identity":o=repo_identity(ns.repository,transport=transport)
+  elif ns.cmd=="repo-identity":
+   if ns.head_only and (ns.expected_id is None or ns.expected_branch is None):raise ValueError("head-only requires expected id and branch")
+   o=repo_identity(ns.repository,expected_id=ns.expected_id,expected_branch=ns.expected_branch,transport=transport)
   elif ns.cmd=="owner-repositories":o=list_owner_repositories(ns.owner,kind=ns.kind,include_forks=ns.include_forks,include_archived=ns.include_archived,transport=transport)
   elif ns.cmd=="pr-identity":o=pr_identity(ns.repository,ns.number,transport=transport)
   elif ns.cmd=="commit-pulls":o=commit_pulls(ns.repository,ns.sha,transport=transport)
@@ -7893,7 +7912,8 @@ def _main(argv=None):
  except (ValueError,Error,OSError,GitInspectionError) as e:
   detail={"detail":str(e)} if isinstance(e,PinInputError) or ns.cmd=="repo-overview" else {}
   print(json.dumps({"status":"error","error":getattr(e,"code","git_inspection_failed" if isinstance(e,GitInspectionError) else "invalid_argument"),**detail}),file=sys.stderr);return 2
- if ns.cmd=="repo-overview":print(o)
+ if ns.cmd=="repo-identity" and ns.head_only:print(o["head"])
+ elif ns.cmd=="repo-overview":print(o)
  elif ns.cmd=="git-status" and not ns.json:
   text=render_git_status(o)
   if text:print(text)
