@@ -281,13 +281,14 @@ jobs:
           retention-days: 14
 
   failure-identity:
-    needs: [changes, test]
-    if: ${{ !cancelled() && needs.changes.outputs.product_changed == 'true' && needs.test.result != 'skipped' }}
+    needs: [changes, vendor-locked, test, actionlint]
+    if: ${{ !cancelled() && ((needs.changes.outputs.product_changed == 'true' && needs.test.result != 'skipped') || contains(needs.*.result, 'failure')) }}
     permissions:
       contents: read
       actions: read
     uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-junit-identity.yml@main
     with:
+      producer-failed: ${{ contains(needs.*.result, 'failure') }}
       expected-reports: '["junit-py3.15/junit.xml"]'
       artifact-pattern: junit-*
       output-artifact: failure-identity
