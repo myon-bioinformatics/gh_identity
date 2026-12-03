@@ -79,47 +79,8 @@ jobs:
           set -euo pipefail
           parent="myon-bioinformatics/myon-bioinformatics"
           expected_id="638801160"
-          remote="https://github.com/${parent}.git"
-          python -S - "$parent" "$expected_id" <<'PY'
-          import json
-          import os
-          import re
-          import sys
-          import urllib.request
-
-          parent, expected = sys.argv[1], int(sys.argv[2])
-
-          def get(url, accept=None):
-              headers = {"User-Agent": "gh-identity-parent-resolve"}
-              if accept:
-                  headers["Accept"] = accept
-              if url.startswith("https://api.github.com/") and os.environ.get("GITHUB_TOKEN"):
-                  headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
-              request = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(request, timeout=60) as response:
-                  return response.read()
-
-          api = json.loads(get(
-              "https://api.github.com/repos/" + parent,
-              "application/vnd.github+json",
-          ))
-          if type(api.get("id")) is not int or api["id"] != expected or api.get("full_name") != parent:
-              raise SystemExit("parent repository id mismatch")
-          html = get("https://github.com/" + parent).decode("utf-8", "replace")
-          id_match = re.search(
-              r'<meta name="octolytics-dimension-repository_id" content="(\d+)"',
-              html,
-          )
-          name_match = re.search(
-              r'<meta name="octolytics-dimension-repository_nwo" content="([^"]+)"',
-              html,
-          )
-          page_id = int(id_match.group(1)) if id_match else None
-          page_name = name_match.group(1) if name_match else None
-          if page_id != expected or page_name != parent:
-              raise SystemExit("parent repository id mismatch on public page")
-          PY
-          sha="$(git ls-remote "$remote" "refs/heads/main" | awk 'NR==1 { print $1 }')"
+          test -n "$GITHUB_TOKEN"
+          sha="$(python -S gh_identity.py repo-identity "$parent" --expected-id "$expected_id" --expected-branch main --head-only --transport urllib)"
           if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Could not resolve parent ref to a commit SHA" >&2
             exit 1

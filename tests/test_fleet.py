@@ -114,10 +114,11 @@ def test_parent_vendor_ci_uses_only_automatic_main_resolution():
         assert re.search(r"(?m)^  " + event + r":", triggers)
     assert "workflow_dispatch:" not in triggers
     job = job_text(".github/workflows/ci.yml", "vendor-locked")
-    assert 'git ls-remote "$remote" "refs/heads/main"' in job
+    assert 'repo-identity "$parent" --expected-id "$expected_id" --expected-branch main --head-only --transport urllib' in job
+    assert 'test -n "$GITHUB_TOKEN"' in job
     assert 'refs/tags/' not in job
     assert "PARENT_REF_OVERRIDE" not in job
-    assert "parent repository id mismatch" in job
+    assert "octolytics-dimension" not in job
     assert 'ref: ${{ steps.parent.outputs.sha }}' in job
     assert 'Fetched parent commit does not match the resolved SHA' in job
     assert 'python -S .vendor-sync-tools/vendor_sync.py check --manifest vendor.lock.json' in job
