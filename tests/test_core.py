@@ -1801,6 +1801,50 @@ def test_branch_ref_absence_needs_a_complete_listing():
         assert e.value.code == "permission_or_rate_limit"
 
 
+class VerifiedRepoRefTests(unittest.TestCase):
+    def test_default_branch_topic_and_exact_commit(self):
+        sha, other = "a" * 40, "b" * 40
+        identity = {"repository": "me/r", "repository_id": 7, "head": sha}
+        with patch.object(g, "repo_identity", return_value=identity) as verify, \
+             patch.object(g, "branch_ref", return_value={"exists": True, "sha": other}) as branch, \
+             patch.object(g, "resolve_ref", return_value={"sha": other}) as commit:
+            out = g.verified_repo_ref("me/r", "refs/heads/main", expected_id=7)
+            self.assertEqual((out["ref"], out["sha"], out["repository_id"]), ("refs/heads/main", sha, 7))
+            verify.assert_called_with("me/r", expected_id=7, expected_branch="main", transport="auto", timeout=30)
+            branch.assert_not_called()
+            commit.assert_not_called()
+            out = g.verified_repo_ref("me/r", "feat/x", expected_id=7)
+            self.assertEqual((out["ref"], out["sha"]), ("refs/heads/feat/x", other))
+            branch.assert_called_once_with("me/r", "feat/x", transport="auto", timeout=30)
+            out = g.verified_repo_ref("me/r", other.upper(), expected_id=7)
+            self.assertEqual((out["ref"], out["sha"]), (other, other))
+            commit.assert_called_once_with("me/r", other, transport="auto", timeout=30)
+
+    def test_fails_closed_for_invalid_identity_ref_and_sha(self):
+        sha = "a" * 40
+        identity = {"repository": "me/r", "repository_id": 7, "head": sha}
+        with patch.object(g, "repo_identity", return_value=identity) as verify, \
+             patch.object(g, "branch_ref", return_value={"exists": False, "sha": None}), \
+             patch.object(g, "resolve_ref", return_value={"sha": sha}):
+            for invalid in (None, "", "refs/tags/v1", "../x", "-x", "refs/heads/", "a//b"):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    g.verified_repo_ref("me/r", invalid, expected_id=7)
+            verify.assert_not_called()
+            for ref, error in (("gone", "branch_not_found"), ("b" * 40, "resolved_commit_mismatch")):
+                with self.subTest(ref=ref), self.assertRaises(g.Error) as caught:
+                    g.verified_repo_ref("me/r", ref, expected_id=7)
+                self.assertEqual(caught.exception.code, error)
+            verify.side_effect = g.Error("repository_identity_mismatch")
+            with self.assertRaises(g.Error) as caught:
+                g.verified_repo_ref("me/r", "main", expected_id=7)
+            self.assertEqual(caught.exception.code, "repository_identity_mismatch")
+            verify.side_effect = None
+            identity["head"] = "bad"
+            with self.assertRaises(g.Error) as caught:
+                g.verified_repo_ref("me/r", "main", expected_id=7)
+            self.assertEqual(caught.exception.code, "invalid_ref")
+
+
 class BulkTreeTests(unittest.TestCase):
  def fixture(self, *, truncated=False):
   commit="a"*40;tree="b"*40;directory="c"*40

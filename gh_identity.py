@@ -6698,6 +6698,44 @@ def list_owner_repositories(owner, *, kind="auto", include_forks=False, include_
             "truncated_reason": None if complete else "max_pages", "repositories": rows}
 
 
+def verified_repo_ref(repository, ref, *, expected_id, expected_branch="main", transport="auto", timeout=30):
+    """Resolve only an exact branch or full commit of a verified public repository.
+
+    Validate the repository ID, public/non-archived status and default branch
+    before resolving a caller-selected ref. Reject tags, malformed refs,
+    missing branches and a commit response differing from the requested SHA.
+    """
+    if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", ref) or ".." in ref:
+        raise ValueError("expected a branch or full commit SHA")
+    full_commit = re.fullmatch(r"[0-9a-fA-F]{40}", ref) is not None
+    if full_commit:
+        label = ref.lower()
+    else:
+        if ref.startswith("refs/") and not ref.startswith("refs/heads/"):
+            raise ValueError("only branch refs and full commit SHAs are accepted")
+        branch = ref.removeprefix("refs/heads/")
+        if not branch or any(part in ("", ".", "..") for part in branch.split("/")):
+            raise ValueError("invalid branch")
+        label = "refs/heads/" + branch
+    options = {"transport": transport, "timeout": timeout}
+    identity = repo_identity(repository, expected_id=expected_id, expected_branch=expected_branch, **options)
+    if full_commit:
+        sha = resolve_ref(repository, label, **options)["sha"]
+        if sha != label:
+            raise Error("resolved_commit_mismatch")
+    elif branch == expected_branch:
+        sha = identity["head"]
+    else:
+        resolved = branch_ref(repository, branch, **options)
+        if resolved["exists"] is not True:
+            raise Error("branch_not_found")
+        sha = resolved["sha"]
+    if not _is_sha(sha):
+        raise Error("invalid_ref")
+    return {"schema": "gh-identity-verified-ref/1", "repository": identity["repository"],
+            "repository_id": identity["repository_id"], "ref": label, "sha": sha, "write": False}
+
+
 def pr_identity(repository, number, *, transport="auto", timeout=30):
     """PR identity: state, head/base SHAs and refs, merge_commit_sha, repository_id."""
     if type(number) is not int or number < 1:
@@ -8150,7 +8188,7 @@ for _name in ("_gh","_url","request","pages","repository","repositories","reposi
               "issue","content","content_from_hit","issues","search","pull_requests","run_history","workflow_run_discovery","runs","variable","set_variable","post_comment",
               "resolve_ref","tree","source_identity","remote_file","get","checks_for_sha","observe_pr","workflow","workflows","run","jobs","job_log","failed_job_logs","artifacts","artifact_archive","artifact_file",
               "pages_bounded","item_status","vendor_lock_verify_remote","vendor_matrix","owner_repositories","verify_parent_ref",
-               "enrollment_progress","repo_identity","merge_preview","merge_readiness","fleet_checks","fleet_pr","list_owner_repositories","pr_identity","commit_pulls","first_parent_check","commit_classify","repo_name_files"):
+               "enrollment_progress","repo_identity","verified_repo_ref","merge_preview","merge_readiness","fleet_checks","fleet_pr","list_owner_repositories","pr_identity","commit_pulls","first_parent_check","commit_classify","repo_name_files"):
  globals()[_name]=_bounded(globals()[_name])
 # Capture the final bounded function, so injected request replacements are respected.
 _DEFAULT_REQUEST = request
