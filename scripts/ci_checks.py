@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -11,14 +10,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from scripts.cli_support import cli_args as _cli_args
+
 ROOT = Path(__file__).resolve().parents[1]
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SUITE_RE = re.compile(r"^[a-z_]+$")
 
-_cli_spec = importlib.util.spec_from_file_location("gh_identity_ci_cli_args", ROOT / "vendor" / "cli_args.py")
-_cli_args = importlib.util.module_from_spec(_cli_spec)
-sys.modules[_cli_spec.name] = _cli_args
-_cli_spec.loader.exec_module(_cli_args)
 
 
 def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True,
@@ -98,7 +95,6 @@ def cmd_verify_vendor(root: Path, *, expected_sha: str, event_name: str, ref: st
 
 def cmd_import_smoke() -> int:
     """Import gh_identity cleanly without site-packages and verify __all__."""
-    sys.path.insert(0, str(ROOT))
     import gh_identity
     assert hasattr(gh_identity, "capabilities")
     return 0

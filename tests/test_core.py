@@ -3,7 +3,6 @@
 Sections (each was one file; `-k` selects inside them): gh_identity, capabilities_versions, cli_exception_merge, operation_limits, benchmark_validation, library_budget_and_git_runner, identity_api.
 """
 
-import importlib.util
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -33,17 +32,31 @@ except ImportError:  # `python -S` (no site-packages): only the unittest.TestCas
 import gh_identity as g
 
 
-def load_vendored(name, relpath):
-    """Load a vendored file by path under a repo-unique name (cli_args README: Loading a vendored copy)."""
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / relpath)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return sys.modules[name]
+from scripts.cli_support import cli_args
 
 
-run_cli = load_vendored("gh_identity_cli_args", "vendor/cli_args.py").run_cli
+run_cli = cli_args.run_cli
+
+
+class SharedVendorLoader(unittest.TestCase):
+    def test_provider_is_shared_with_ci_and_rejects_wrong_source(self):
+        from scripts import ci_checks
+
+        self.assertIs(ci_checks._cli_args, cli_args)
+        self.assertIs(run_cli, cli_args.run_cli)
+        source = Path(__file__).resolve().parents[1] / "vendor/cli_args.py"
+        self.assertIs(cli_args.load_vendored("gh_identity_cli_args", source), cli_args)
+        with mock.patch.dict(sys.modules, {"gh_identity_loader_probe": mock.Mock(__file__=__file__)}):
+            with self.assertRaises(ImportError):
+                cli_args.load_vendored("gh_identity_loader_probe", source)
+
+    def test_ci_uses_module_entry(self):
+        result = cli_args.run_command(
+            cli_args.Command([sys.executable, "-S", "-m", "scripts.ci_checks", "--help"]),
+            cwd=Path(__file__).resolve().parents[1],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run-tests", result.stdout)
 
 
 # ──── gh_identity ─────────────────────────────────────────────────

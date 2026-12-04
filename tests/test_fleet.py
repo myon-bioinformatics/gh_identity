@@ -5,7 +5,6 @@ Sections (each was one file; `-k` selects inside them): fleet_check, fleet_statu
 
 from __future__ import annotations
 
-import importlib.util
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -36,18 +35,11 @@ from conftest import FIXTURES, ROOT, SHA, _git, _git_tester
 import gh_identity as g
 
 
-def load_vendored(name, relpath):
-    """Load a vendored file by path under a repo-unique name (cli_args README: Loading a vendored copy)."""
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / relpath)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return sys.modules[name]
+from scripts.cli_support import cli_args
 
 
-fleet = load_vendored("gh_identity_fleet_check", "vendor/fleet_check.py")
-run_cli = load_vendored("gh_identity_cli_args", "vendor/cli_args.py").run_cli
+fleet = cli_args.load_vendored("gh_identity_fleet_check", ROOT / "vendor/fleet_check.py")
+run_cli = cli_args.run_cli
 
 
 # ──── fleet_check ─────────────────────────────────────────────────
@@ -160,7 +152,7 @@ class TestCIPythonSetup(unittest.TestCase):
     ("true", '["pr"]', "tests", True),
 ])
 def test_ci_runs_selected_test_files_or_full_suite(monkeypatch, run_all, suites, targets, stdlib):
-    ci_checks = load_vendored("gh_identity_ci_checks", "scripts/ci_checks.py")
+    from scripts import ci_checks
     calls = []
 
     def fake_run_command(command, **kwargs):
@@ -185,7 +177,7 @@ def test_ci_runs_selected_test_files_or_full_suite(monkeypatch, run_all, suites,
     ("push", "refs/heads/main", 0, 0, False, [], 1),
 ])
 def test_vendor_recreate_event_contract(tmp_path, monkeypatch, capsys, event, ref, check_rc, recreate_rc, same_sha, calls, rc):
-    ci_checks = load_vendored("gh_identity_ci_checks", "scripts/ci_checks.py")
+    from scripts import ci_checks
     tool = tmp_path / ".vendor-sync-tools" / "vendor_sync.py"
     tool.parent.mkdir()
     tool.touch()
