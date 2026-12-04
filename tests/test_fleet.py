@@ -4660,7 +4660,9 @@ class ScriptsDescribeThemselves(unittest.TestCase):
 class SharedFailureHandoffTests(unittest.TestCase):
     def test_all_ci_prerequisites_reach_parent_collector(self):
         job = fleet.workflow_job(ROOT, "failure-identity", "ci.yml")
-        self.assertIn("needs: [changes, vendor-locked, test, actionlint]", job)
+        self.assertIn("needs: [changes, vendor-locked, test, actionlint, python-result-parity, follow-main]", job)
+        self.assertIn("log-only: ${{ needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false' }}", job)
+        self.assertIn("expected-reports: ${{ (needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false') && '[]' || '[\"junit-py3.15/junit.xml\"]' }}", job)
         self.assertIn("if: ${{ !cancelled() && ((needs.changes.outputs.product_changed == 'true' && needs.test.result != 'skipped') || contains(needs.*.result, 'failure')) }}", job)
         self.assertIn("producer-failed: ${{ contains(needs.*.result, 'failure') }}", job)
         self.assertIn("reusable-junit-identity.yml@main", job)
