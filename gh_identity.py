@@ -388,6 +388,52 @@ def releases(r,*,max_items=10,transport="auto",timeout=30):
  latest=next((x for x in rows if not x["draft"] and not x["prerelease"]),None)
  return {"schema":"gh-identity-releases/1","repository":r,"latest":latest,"releases":rows,"tags":tags,
          "complete":len(rel)<max_items and len(tag)<max_items,"max_items":max_items,"observed_at":now()}
+def latest_release_commit(repository, *, transport="auto", timeout=30):
+    """Resolve GitHub's latest release to an exact commit through its tag ref.
+
+    Follow only explicitly typed annotated tag objects, not ambiguous short
+    refs or the release's target_commitish. Missing release is reported only
+    after confirming the repository is accessible. Never treat malformed or
+    inaccessible tag evidence as absence.
+    """
+    r = repo(repository)
+    options = {"transport": transport, "timeout": timeout}
+    try:
+        release = request("GET", f"repos/{r}/releases/latest", **options)
+    except Error as exc:
+        if exc.code != "not_found_or_inaccessible":
+            raise
+        identity = request("GET", f"repos/{r}", **options)
+        if (not isinstance(identity, dict) or not isinstance(identity.get("full_name"), str)
+                or identity["full_name"].casefold() != r.casefold()
+                or type(identity.get("id")) is not int or identity["id"] <= 0):
+            raise Error("invalid_repository") from exc
+        return None
+    tag = release.get("tag_name") if isinstance(release, dict) else None
+    if not isinstance(tag, str) or not tag or len(tag) > 1024 or any(ord(c) < 32 for c in tag):
+        raise Error("invalid_release_tag")
+    ref = "refs/tags/" + tag
+    row = request("GET", f"repos/{r}/git/ref/tags/{urllib.parse.quote(tag, safe='/')}", **options)
+    if not isinstance(row, dict) or row.get("ref") != ref:
+        raise Error("invalid_ref")
+    target = row.get("object")
+    seen = set()
+    while isinstance(target, dict):
+        sha, kind = target.get("sha"), target.get("type")
+        if not _pinned_commit_ref(sha) or sha != sha.lower():
+            raise Error("invalid_ref")
+        if kind == "commit":
+            return {"tag": tag, "sha": sha}
+        if kind != "tag" or sha in seen or len(seen) >= 8:
+            raise Error("invalid_tag_chain")
+        seen.add(sha)
+        row = request("GET", f"repos/{r}/git/tags/{sha}", **options)
+        if not isinstance(row, dict) or row.get("sha") != sha:
+            raise Error("invalid_tag_chain")
+        target = row.get("object")
+    raise Error("invalid_ref")
+
+
 def _repo_health(r,o,stale_days,transport="auto",timeout=30):
  """Is this repository alive? archived/disabled, last push, newest release, CI on the default branch head."""
  pushed=_days_since(o.get("pushed_at"))
@@ -8189,7 +8235,7 @@ def main(argv=None):
   return 2
 
 # One outer deadline/budget is shared across nested calls and gh fallback.
-for _name in ("_gh","_url","request","pages","repository","repositories","repository_inventory","rate_limit","releases","compare_refs","pr","pr_files","comments","reviews","inline_comments","review_threads","review_observations",
+for _name in ("_gh","_url","request","pages","repository","repositories","repository_inventory","rate_limit","releases","latest_release_commit","compare_refs","pr","pr_files","comments","reviews","inline_comments","review_threads","review_observations",
               "issue","content","content_from_hit","issues","search","pull_requests","run_history","workflow_run_discovery","runs","variable","set_variable","post_comment",
               "resolve_ref","tree","source_identity","remote_file","get","checks_for_sha","observe_pr","workflow","workflows","run","jobs","job_log","failed_job_logs","artifacts","artifact_archive","artifact_file",
               "pages_bounded","item_status","vendor_lock_verify_remote","vendor_matrix","owner_repositories","verify_parent_ref",

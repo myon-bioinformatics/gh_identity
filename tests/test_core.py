@@ -1967,3 +1967,49 @@ def test_strict_repository_identity_rejects_invalid_branch_object(ref):
     with g.request_stub(lambda m,p,**kw: identity if p == "repos/me/pub" else ref):
         with pytest.raises(g.Error):
             g.repo_identity("me/pub", expected_id=638801160, expected_branch="main")
+
+
+class LatestReleaseCommitTests(unittest.TestCase):
+    def test_lightweight_and_annotated_tag_resolve_exact_commit(self):
+        r = "owner/repo"
+        prefix = "repos/" + r
+        tag, commit, annotated = "v1/review", "b" * 40, "a" * 40
+        routes = {
+            prefix + "/releases/latest": {"tag_name": tag, "target_commitish": "untrusted"},
+            prefix + "/git/ref/tags/" + tag: {"ref": "refs/tags/" + tag,
+                "object": {"type": "commit", "sha": commit}},
+        }
+        with g.request_stub(routes):
+            self.assertEqual(g.latest_release_commit(r), {"tag": tag, "sha": commit})
+        routes[prefix + "/git/ref/tags/" + tag]["object"] = {"type": "tag", "sha": annotated}
+        routes[prefix + "/git/tags/" + annotated] = {"sha": annotated,
+            "object": {"type": "commit", "sha": commit}}
+        with g.request_stub(routes):
+            self.assertEqual(g.latest_release_commit(r), {"tag": tag, "sha": commit})
+        routes[prefix + "/git/tags/" + annotated]["object"] = {"type": "tag", "sha": annotated}
+        with g.request_stub(routes), self.assertRaisesRegex(g.Error, "invalid_tag_chain"):
+            g.latest_release_commit(r)
+
+    def test_ambiguous_missing_release_requires_accessible_repository(self):
+        r = "owner/repo"
+        prefix = "repos/" + r
+        calls = []
+        routes = {prefix: {"id": 123, "full_name": r}}
+        with g.request_stub(routes, calls):
+            self.assertIsNone(g.latest_release_commit(r))
+        self.assertEqual(calls, [prefix + "/releases/latest", prefix])
+        with g.request_stub({}), self.assertRaises(g.Error):
+            g.latest_release_commit(r)
+
+    def test_wrong_ref_and_noncommit_target_are_errors(self):
+        r = "owner/repo"
+        prefix = "repos/" + r
+        routes = {prefix + "/releases/latest": {"tag_name": "v1"},
+                  prefix + "/git/ref/tags/v1": {"ref": "refs/tags/v2",
+                      "object": {"type": "commit", "sha": "a" * 40}}}
+        with g.request_stub(routes), self.assertRaisesRegex(g.Error, "invalid_ref"):
+            g.latest_release_commit(r)
+        routes[prefix + "/git/ref/tags/v1"]["ref"] = "refs/tags/v1"
+        routes[prefix + "/git/ref/tags/v1"]["object"]["type"] = "tree"
+        with g.request_stub(routes), self.assertRaisesRegex(g.Error, "invalid_tag_chain"):
+            g.latest_release_commit(r)
