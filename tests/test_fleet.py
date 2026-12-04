@@ -105,8 +105,8 @@ def test_parent_vendor_ci_uses_only_automatic_main_resolution():
         assert re.search(r"(?m)^  " + event + r":", triggers)
     assert "workflow_dispatch:" not in triggers
     job = job_text(".github/workflows/ci.yml", "vendor-locked")
-    assert "python -S scripts/ci_checks.py resolve-parent" in job
-    assert "python -S scripts/ci_checks.py verify-vendor" in job
+    assert "python -S -m scripts.ci_checks resolve-parent" in job
+    assert "python -S -m scripts.ci_checks verify-vendor" in job
     assert 'ref: ${{ steps.parent.outputs.sha }}' in job
     ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
     assert '"repo-identity"' in ci_checks and '"--expected-id"' in ci_checks
@@ -126,7 +126,7 @@ class TestCIPythonSetup(unittest.TestCase):
         self.assertIsNot(project["tool"]["uv"].get("package"), False)
         self.assertEqual(project["tool"]["uv"]["dependency-groups"]["dev"]["requires-python"], ">=3.11")
         test = job_text(".github/workflows/ci.yml", "test")
-        self.assertIn("python -S scripts/ci_checks.py run-tests --junitxml reports/junit.xml", test)
+        self.assertIn("python -S -m scripts.ci_checks run-tests --junitxml reports/junit.xml", test)
         ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
         self.assertIn('"-p", "test_core.py"', ci_checks)
         self.assertLess(ci_checks.index("test_core.py"), ci_checks.index('"pytest"'))
@@ -157,13 +157,14 @@ def test_ci_runs_selected_test_files_or_full_suite(monkeypatch, run_all, suites,
 
     def fake_run_command(command, **kwargs):
         calls.append(list(command.argv))
+        assert kwargs["capture"] is False
         return ci_checks._cli_args.CommandResult(command.argv, 0, "", "", True)
 
     monkeypatch.setattr(ci_checks._cli_args, "run_command", fake_run_command)
     rc = ci_checks.cmd_run_tests(ROOT, junitxml="reports/junit.xml", run_all=run_all, selected_suites=suites)
     assert rc == 0
     expected = [[sys.executable, "-S", "-m", "unittest", "discover", "-s", "tests", "-p", "test_core.py", "-v"]] if stdlib else []
-    expected.append(["uv", "run", "--locked", "pytest", "-q", *targets.split(), "--junitxml=reports/junit.xml"])
+    expected.append(["uv", "run", "--locked", "python", "-m", "pytest", "-q", *targets.split(), "--junitxml=reports/junit.xml"])
     assert calls == expected
 
 
@@ -192,6 +193,9 @@ def test_vendor_recreate_event_contract(tmp_path, monkeypatch, capsys, event, re
         subcmd = cmd[3]
         recorded.append(subcmd)
         code = check_rc if subcmd == "check" else recreate_rc
+        assert kwargs["capture"] is False
+        if kwargs["check"] and code:
+            raise subprocess.CalledProcessError(code, command.argv)
         return ci_checks._cli_args.CommandResult(command.argv, code, "", "", True)
 
     monkeypatch.setattr(ci_checks._cli_args, "run_command", fake_run_command)

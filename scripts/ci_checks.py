@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -20,16 +19,7 @@ SUITE_RE = re.compile(r"^[a-z_]+$")
 
 def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True,
          capture: bool = False) -> _cli_args.CommandResult:
-    del capture
-    res = _cli_args.run_command(_cli_args.Command(argv), cwd=cwd)
-    if check and res.returncode != 0:
-        raise subprocess.CalledProcessError(
-            res.returncode if res.returncode is not None else 1,
-            argv,
-            res.stdout,
-            res.stderr,
-        )
-    return res
+    return _cli_args.run_command(_cli_args.Command(argv), cwd=cwd, capture=capture, check=check)
 
 
 def cmd_resolve_parent(root: Path) -> int:
@@ -130,7 +120,7 @@ def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: s
             cwd=root,
         )
     (root / junitxml).parent.mkdir(parents=True, exist_ok=True)
-    res = _run(["uv", "run", "--locked", "pytest", "-q", *targets, f"--junitxml={junitxml}"], cwd=root, check=False)
+    res = _run(["uv", "run", "--locked", "python", "-m", "pytest", "-q", *targets, f"--junitxml={junitxml}"], cwd=root, check=False)
     return int(res.returncode if res.returncode is not None else 1)
 
 
