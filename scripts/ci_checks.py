@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -14,6 +15,25 @@ ROOT = Path(__file__).resolve().parents[1]
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SUITE_RE = re.compile(r"^[a-z_]+$")
 
+_cli_spec = importlib.util.spec_from_file_location("gh_identity_ci_cli_args", ROOT / "vendor" / "cli_args.py")
+_cli_args = importlib.util.module_from_spec(_cli_spec)
+sys.modules[_cli_spec.name] = _cli_args
+_cli_spec.loader.exec_module(_cli_args)
+
+
+def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True,
+         capture: bool = False) -> _cli_args.CommandResult:
+    del capture
+    res = _cli_args.run_command(_cli_args.Command(argv), cwd=cwd)
+    if check and res.returncode != 0:
+        raise subprocess.CalledProcessError(
+            res.returncode if res.returncode is not None else 1,
+            argv,
+            res.stdout,
+            res.stderr,
+        )
+    return res
+
 
 def cmd_resolve_parent(root: Path) -> int:
     """Resolve myon-bioinformatics parent main using gh_identity repo-identity with expected ID guard."""
@@ -21,13 +41,13 @@ def cmd_resolve_parent(root: Path) -> int:
     expected_id = "638801160"
     if not os.environ.get("GITHUB_TOKEN"):
         raise SystemExit("GITHUB_TOKEN is required to resolve parent main")
-    res = subprocess.run(
+    res = _run(
         [
             sys.executable, "-S", str(root / "gh_identity.py"), "repo-identity",
             parent, "--expected-id", expected_id, "--expected-branch", "main",
             "--head-only", "--transport", "urllib",
         ],
-        cwd=root, capture_output=True, text=True, check=True,
+        cwd=root, capture=True,
     )
     sha = res.stdout.strip()
     if not SHA_RE.fullmatch(sha):
@@ -51,10 +71,7 @@ def cmd_resolve_parent(root: Path) -> int:
 def cmd_verify_vendor(root: Path, *, expected_sha: str, event_name: str, ref: str) -> int:
     """Verify .vendor-sync-tools checkout SHA and run vendor_sync check/recreate."""
     tools_dir = root / ".vendor-sync-tools"
-    actual = subprocess.run(
-        ["git", "-C", str(tools_dir), "rev-parse", "HEAD"],
-        capture_output=True, text=True, check=True,
-    ).stdout.strip()
+    actual = _run(["git", "-C", str(tools_dir), "rev-parse", "HEAD"], capture=True).stdout.strip()
     if not SHA_RE.fullmatch(expected_sha) or actual != expected_sha:
         raise SystemExit("Fetched parent commit does not match the resolved SHA")
     vendor_sync = tools_dir / "vendor_sync.py"
@@ -69,13 +86,11 @@ def cmd_verify_vendor(root: Path, *, expected_sha: str, event_name: str, ref: st
             handle.write(f"- Vendor hash check: {mode}\n")
 
     if strict:
-        subprocess.run([sys.executable, "-S", str(vendor_sync), "recreate", "--manifest", "vendor.lock.json"],
-                       cwd=root, check=True)
+        _run([sys.executable, "-S", str(vendor_sync), "recreate", "--manifest", "vendor.lock.json"], cwd=root)
     else:
-        chk = subprocess.run([sys.executable, "-S", str(vendor_sync), "check", "--manifest", "vendor.lock.json"], cwd=root)
+        chk = _run([sys.executable, "-S", str(vendor_sync), "check", "--manifest", "vendor.lock.json"], cwd=root, check=False)
         if chk.returncode == 0:
-            subprocess.run([sys.executable, "-S", str(vendor_sync), "recreate", "--manifest", "vendor.lock.json"],
-                           cwd=root, check=True)
+            _run([sys.executable, "-S", str(vendor_sync), "recreate", "--manifest", "vendor.lock.json"], cwd=root)
         else:
             print("::warning::Vendor hash check failed (report-only for this event)")
     return 0
@@ -114,13 +129,13 @@ def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: s
     """Run stdlib test_core.py when applicable and execute pytest with JUnit output."""
     targets = select_targets(root, run_all, selected_suites)
     if targets == ["tests"] or "tests/test_core.py" in targets:
-        subprocess.run(
+        _run(
             [sys.executable, "-S", "-m", "unittest", "discover", "-s", "tests", "-p", "test_core.py", "-v"],
-            cwd=root, check=True,
+            cwd=root,
         )
     (root / junitxml).parent.mkdir(parents=True, exist_ok=True)
-    res = subprocess.run(["uv", "run", "--locked", "pytest", "-q", *targets, f"--junitxml={junitxml}"], cwd=root)
-    return res.returncode
+    res = _run(["uv", "run", "--locked", "pytest", "-q", *targets, f"--junitxml={junitxml}"], cwd=root, check=False)
+    return int(res.returncode if res.returncode is not None else 1)
 
 
 def main(argv: list[str] | None = None) -> int:

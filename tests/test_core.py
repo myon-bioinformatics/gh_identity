@@ -1924,6 +1924,23 @@ def test_strict_repository_identity_exact_branch_and_cli(capsys):
     assert calls == ["repos/me/pub", "repos/me/pub/git/ref/heads/main"]
 
 
+def test_repo_identity_writes_github_output(tmp_path, capsys):
+    identity = {"id": 638801160, "full_name": "me/pub", "visibility": "public",
+                "private": False, "archived": False, "default_branch": "main"}
+    ref = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": M3_identity_api}}
+    routes = {"repos/me/pub": identity, "repos/me/pub/git/ref/heads/main": ref}
+    out_file = tmp_path / "github_output.txt"
+    with g.request_stub(lambda _m, path, **_kw: routes[path]):
+        assert g.main(["repo-identity", "me/pub", "--expected-id", "638801160",
+                       "--expected-branch", "main", "--head-only",
+                       "--github-output", str(out_file)]) == 0
+    assert capsys.readouterr().out.strip() == M3_identity_api
+    assert out_file.read_text(encoding="utf-8") == f"sha={M3_identity_api}\n"
+    with g.request_stub(lambda _m, path, **_kw: routes[path]):
+        assert g.main(["repo-identity", "me/pub", "--github-output", str(out_file),
+                       "--github-output-key", "bad key"]) == 2
+
+
 @pytest.mark.parametrize("change", [
     {"id": 1}, {"id": True}, {"full_name": "me/other"}, {"full_name": None},
     {"visibility": "private", "private": True}, {"visibility": None},

@@ -163,11 +163,11 @@ def test_ci_runs_selected_test_files_or_full_suite(monkeypatch, run_all, suites,
     ci_checks = load_vendored("gh_identity_ci_checks", "scripts/ci_checks.py")
     calls = []
 
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0)
+    def fake_run_command(command, **kwargs):
+        calls.append(list(command.argv))
+        return ci_checks._cli_args.CommandResult(command.argv, 0, "", "", True)
 
-    monkeypatch.setattr(ci_checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(ci_checks._cli_args, "run_command", fake_run_command)
     rc = ci_checks.cmd_run_tests(ROOT, junitxml="reports/junit.xml", run_all=run_all, selected_suites=suites)
     assert rc == 0
     expected = [[sys.executable, "-S", "-m", "unittest", "discover", "-s", "tests", "-p", "test_core.py", "-v"]] if stdlib else []
@@ -193,17 +193,16 @@ def test_vendor_recreate_event_contract(tmp_path, monkeypatch, capsys, event, re
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     recorded = []
 
-    def fake_run(cmd, **kwargs):
+    def fake_run_command(command, **kwargs):
+        cmd = list(command.argv)
         if cmd[:3] == ["git", "-C", str(tmp_path / ".vendor-sync-tools")]:
-            return subprocess.CompletedProcess(cmd, 0, stdout=("a" if same_sha else "b") * 40 + "\n")
+            return ci_checks._cli_args.CommandResult(command.argv, 0, ("a" if same_sha else "b") * 40 + "\n", "", True)
         subcmd = cmd[3]
         recorded.append(subcmd)
         code = check_rc if subcmd == "check" else recreate_rc
-        if kwargs.get("check") and code != 0:
-            raise subprocess.CalledProcessError(code, cmd)
-        return subprocess.CompletedProcess(cmd, code)
+        return ci_checks._cli_args.CommandResult(command.argv, code, "", "", True)
 
-    monkeypatch.setattr(ci_checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(ci_checks._cli_args, "run_command", fake_run_command)
     actual_rc = 0
     try:
         actual_rc = ci_checks.cmd_verify_vendor(tmp_path, expected_sha="a" * 40, event_name=event, ref=ref)
