@@ -1276,3 +1276,65 @@ def test_no_arguments_dispatches_overview(monkeypatch, capsys):
     monkeypatch.setattr(g, "overview", lambda: {"schema": "gh-identity-overview/1"})
     assert g.main([]) == 0
     assert "gh-identity-overview/1" in capsys.readouterr().out
+
+
+def test_overlay_checkout_reuses_exact_tree_and_tracked_worktree(tmp_path):
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    for root in (source, dest):
+        _git_tester(tmp_path, "init", "-q", "-b", "main", str(root))
+    (source / "tracked.txt").write_text("committed\n", encoding="utf-8")
+    _git_tester(source, "add", "tracked.txt")
+    _git_tester(source, "commit", "-qm", "source")
+    (dest / "untouched").write_text("parent", encoding="utf-8")
+    _git_tester(dest, "add", "untouched")
+    _git_tester(dest, "commit", "-qm", "destination")
+    (dest / "child").mkdir()
+    (dest / "child" / "obsolete").write_text("old", encoding="utf-8")
+    (source / "tracked.txt").write_text("dirty\n", encoding="utf-8")
+    (source / "untracked").write_text("not included", encoding="utf-8")
+    with pytest.raises(ValueError, match="write=True"):
+        g.overlay_checkout(source, dest, "child")
+    assert (dest / "child" / "obsolete").exists()
+    result = g.overlay_checkout(source, dest, "child", write=True)
+    assert result["source_sha"] == _git_tester(source, "rev-parse", "HEAD")
+    assert result["source_tree_sha"] == result["staged_tree_sha"]
+    assert result["committed_tree_verified"] is True
+    assert (dest / "child" / "tracked.txt").read_text() == "committed\n"
+    assert not (dest / "child" / "obsolete").exists()
+    assert not (dest / "child" / "untracked").exists()
+    result = g.overlay_checkout(source, dest, "child", committed=False, write=True)
+    assert result["mode"] == "tracked-worktree"
+    assert result["committed_tree_verified"] is False
+    assert result["staged_tree_sha"] != result["source_tree_sha"]
+    assert (dest / "child" / "tracked.txt").read_text() == "dirty\n"
+    assert (dest / "untouched").read_text() == "parent"
+    for prefix in ("../outside", ".git", "/tmp", "-bad", "a/b"):
+        with pytest.raises(ValueError):
+            g.overlay_checkout(source, dest, prefix, write=True)
+    with pytest.raises(ValueError):
+        g.overlay_checkout(source, source, "child", write=True)
+
+
+def test_overlay_checkout_refuses_symlink_target_and_missing_tracked_file(tmp_path):
+    source, dest, outside = tmp_path / "source", tmp_path / "dest", tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("safe")
+    for root in (source, dest):
+        _git_tester(tmp_path, "init", "-q", "-b", "main", str(root))
+    (source / "tracked").write_text("original")
+    _git_tester(source, "add", "tracked")
+    _git_tester(source, "commit", "-qm", "source")
+    try:
+        (dest / "child").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError, match="real directory"):
+        g.overlay_checkout(source, dest, "child", write=True)
+    assert (outside / "keep").read_text() == "safe"
+    (dest / "child").unlink()
+    (dest / "child").mkdir()
+    (dest / "child" / "keep").write_text("safe")
+    (source / "tracked").unlink()
+    with pytest.raises(g.GitInspectionError, match="tracked regular files"):
+        g.overlay_checkout(source, dest, "child", committed=False, write=True)
+    assert (dest / "child" / "keep").read_text() == "safe"

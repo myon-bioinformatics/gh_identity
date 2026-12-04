@@ -3582,6 +3582,82 @@ def _commit_root_tree(root, commit):
     return _git_object_oid(root, commit + "^{tree}")
 
 
+def overlay_checkout(source, destination, prefix, *, committed=True, write=False):
+    """Stage a tracked checkout under a disposable repository's direct child.
+
+    Committed mode archives one exact commit and proves the staged subtree
+    equals its root tree. Worktree mode copies tracked regular files only;
+    its receipt never claims committed-tree equivalence. No commit or push.
+    Explicit write permission is required. Use an isolated test checkout:
+    an error after placement can leave its worktree/index modified.
+    """
+    import tarfile
+    if write is not True:
+        raise ValueError("overlay requires write=True")
+    if type(committed) is not bool:
+        raise ValueError("committed must be bool")
+    if not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", prefix):
+        raise ValueError("overlay prefix must be one plain directory name")
+    source, destination = Path(source).resolve(), Path(destination).resolve()
+    if source == destination:
+        raise ValueError("source and destination must differ")
+    def git(root, *args, max_bytes=8 * 1024 * 1024):
+        raw, truncated, _ = _git_run(root, list(args), max_bytes=max_bytes, timeout=120)
+        if truncated:
+            raise GitInspectionError("overlay git output exceeded limit")
+        return raw
+    for root in (source, destination):
+        top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve()
+        if top != root:
+            raise ValueError("overlay requires repository roots")
+    target = destination / prefix
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise ValueError("overlay target must be a real directory")
+    if source == target or source.is_relative_to(target):
+        raise ValueError("overlay target must not contain the source")
+    sha = checkout_sha(source, timeout=120)
+    tree = _commit_root_tree(source, sha)
+    if tree is None:
+        raise GitInspectionError("overlay source tree unavailable")
+    with tempfile.TemporaryDirectory(prefix=".overlay-", dir=destination) as directory:
+        stage = Path(directory) / "tree"
+        stage.mkdir()
+        if committed:
+            archive = Path(directory) / "head.tar"
+            git(source, "archive", "--format=tar", "--output", str(archive), sha)
+            with tarfile.open(archive, "r:") as stream:
+                stream.extractall(stage, filter="data")
+        else:
+            raw = git(source, "ls-files", "-z")
+            if raw and not raw.endswith(b"\0"):
+                raise GitInspectionError("incomplete tracked path inventory")
+            for encoded in dict.fromkeys(raw.split(b"\0")):
+                if not encoded:
+                    continue
+                name = os.fsdecode(encoded)
+                rel = PurePosixPath(name)
+                src = source / name
+                if (rel.is_absolute() or ".." in rel.parts or "\\" in name
+                        or not src.resolve().is_relative_to(source)
+                        or src.is_symlink() or not src.is_file()):
+                    raise GitInspectionError("overlay requires tracked regular files")
+                dst = stage / name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        if target.exists():
+            shutil.rmtree(target)
+        stage.replace(target)
+    git(destination, "add", "-A", "--", prefix)
+    staged = _git_decode(git(destination, "write-tree", "--prefix=" + prefix + "/")).strip()
+    if not _is_sha(staged, oid=True):
+        raise GitInspectionError("overlay staged tree unavailable")
+    if committed and staged != tree:
+        raise GitInspectionError(f"overlaid {prefix}/ tree does not match HEAD^{{tree}}")
+    return {"source_sha": sha, "source_tree_sha": tree, "staged_tree_sha": staged,
+            "mode": "committed" if committed else "tracked-worktree",
+            "committed_tree_verified": committed}
+
+
 def _subtree_split_matches_prefix_tree(monorepo_root, source, prefix, split_sha, *, split_root=None):
     """True when `split_sha`'s root tree equals the tree at `source:<prefix>` in the monorepo."""
     if split_root is None:
