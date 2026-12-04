@@ -75,3 +75,20 @@ tests/test_fleet.py -k ironmate`), and on the real Flutter checkout.
    `--expected-sha` unchanged; run them on that head.
 4. Only after that is green, drop the two Ironmate files and their lock entries.
 5. Moving Flutter to v2 is a separate step (the Dart reader requires `1.0` and `short_sha`).
+
+## Declared advisory tooling observations
+
+`tooling_observations()` reuses `tool_versions()` and observes only the named installed
+Python distributions through the standard library's metadata API. It imports no
+observed package, makes no network request, and reports `generated_at_utc`,
+`runtime`, `commands`, and `packages` separately from repository identity.
+Missing or invalid versions are omitted; duplicate output owners fail before
+probing. The existing PSWB tooling-meta JSON shape is supported directly:
+
+```sh
+python -S gh_identity.py tooling --tool python --tool git --tool gh --tool node --tool npx --distribution pytest --distribution stagehand --output tooling-meta.json
+```
+
+Run without `-S` in the environment whose installed distributions must be observed.
+Without `--output`, the record is printed to stdout. The CLI has no app-specific
+default package list and does not perform package installation.

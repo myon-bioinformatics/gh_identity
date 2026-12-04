@@ -7058,6 +7058,53 @@ def tool_versions(commands=(), *, include_python=False, timeout=5.0, stdout_only
     return observed
 
 
+
+def observe_package_version(distribution):
+    """Return an installed distribution's short version without importing the package."""
+    from importlib import metadata
+
+    if not isinstance(distribution, str) or not _RM_TOOL_NAME.fullmatch(distribution):
+        raise ValueError("expected a distribution name")
+    try:
+        value = metadata.version(distribution)
+    except metadata.PackageNotFoundError:
+        return None
+    if not isinstance(value, str):
+        return None
+    match = _RM_TOOL_PATTERNS["python"].fullmatch(value.strip())
+    if not match or len(match.group("v")) > 32:
+        return None
+    return match.group("v")
+
+
+def tooling_observations(commands=(), *, include_python=False, distributions=()):
+    """Advisory versions from declared tools and installed distributions, separate from Git identity."""
+    if isinstance(commands, (str, bytes)) or isinstance(distributions, (str, bytes)):
+        raise TypeError("commands and distributions must be sequences")
+    commands, distributions = tuple(commands), tuple(distributions)
+    if any(not isinstance(name, str) or name not in _RM_TOOL_ARGS for name in commands):
+        raise ValueError("unsupported tooling command")
+    if any(not isinstance(name, str) or not _RM_TOOL_NAME.fullmatch(name) for name in distributions):
+        raise ValueError("expected a distribution name")
+    runtime = ("python",) if include_python else ()
+    # Validate ownership before looking at the machine, even when tools are absent.
+    owners = (*runtime, *commands, *distributions)
+    if len(owners) != len(set(owners)):
+        raise ValueError("tooling keys must have exactly one canonical source")
+    observed = tool_versions(commands, include_python=include_python)
+    packages = {}
+    for name in distributions:
+        version = observe_package_version(name)
+        if version is not None:
+            packages[name] = version
+    return {
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "runtime": {name: observed[name] for name in runtime if name in observed},
+        "commands": {name: observed[name] for name in commands if name in observed},
+        "packages": packages,
+    }
+
+
 def validate_repository_metadata_v1(record):
     """The Ironmate repository-metadata v1 contract, field for field."""
     if not isinstance(record, dict) or set(record) != {"schema_version", "repository", "head", "measurements", "tooling", "generated_at"}:
@@ -7799,6 +7846,10 @@ def _cli_parser():
  x=s.add_parser("commit-pulls",help="pull requests associated with a commit (read-only)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("sha",help="commit SHA")
  x=s.add_parser("first-parent",help="is commit on the default-branch first-parent history (API or exact git)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("commit",help="commit SHA");x.add_argument("--branch",help="branch to walk (default: the default branch)");x.add_argument("--exact",action="store_true",help="blob-less bare fetch (True/False only)");x.add_argument("--remote-base",default="https://github.com/",help="URL prefix that OWNER/REPO is appended to for git (default: %(default)s)");x.add_argument("--git-timeout",type=float,default=300,help="seconds allowed for git (default: %(default)s)")
  x=s.add_parser("commit-classify",help="classify a commit: first-parent, parent count, associated pulls (read-only)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("sha",help="commit SHA");x.add_argument("--branch",help="default branch when omitted or blank");x.add_argument("--exact",action="store_true",help="blob-less bare fetch for first-parent and parent count");x.add_argument("--remote-base",default="https://github.com/",help="URL prefix that OWNER/REPO is appended to for git (default: %(default)s)");x.add_argument("--git-timeout",type=float,default=300,help="seconds allowed for git (default: %(default)s)");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
+ x=s.add_parser("tooling",help="observe only declared local tool and distribution versions; no GitHub requests")
+ x.add_argument("--tool",action="append",default=[],choices=("python",*sorted(_RM_TOOL_ARGS)),help="repeat for each requested runtime or command")
+ x.add_argument("--distribution",action="append",default=[],help="repeat for each installed distribution to observe")
+ x.add_argument("--output",type=Path,help="write JSON to this file instead of stdout")
  x=s.add_parser("repo-metadata",help="checkout repository metadata (v2 minimal, or v1 compatibility)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--repository",default=os.environ.get("GITHUB_REPOSITORY"),help="OWNER/REPO (default: $GITHUB_REPOSITORY)");x.add_argument("--format",choices=("v2","v1"),default="v2",help="record schema (default: %(default)s)");x.add_argument("--source-sha",help="commit the change came from, e.g. a PR head; reported beside HEAD");x.add_argument("--expected-sha",help="fail unless the checkout HEAD is this SHA");x.add_argument("--generated-at",help="timestamp to record (default: now, UTC)");x.add_argument("--tool",action="append",default=[],metavar="NAME",help="v1 only: observe an allowlisted tool version (python, git, gh, node, npm, npx)");x.add_argument("--output-dir",help="also write the record as JSON into this directory")
  x=s.add_parser("repo",help="one repository: licence (SPDX), stars, forks, topics, language, dates; --include adds health, fork-diff, languages, contributors, community, releases");x.add_argument("repo",help="OWNER/REPO");x.add_argument("--include",action="append",default=[],choices=("all",)+REPO_INCLUDES,metavar="SECTION",help="repeatable; extra sections (extra requests): all "+" ".join(REPO_INCLUDES));x.add_argument("--stale-days",type=int,default=365,help="health: days without a push before status is stale");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
  x=s.add_parser("releases",help="newest releases (with assets) and tags of one repository (read-only)");x.add_argument("repo",help="OWNER/REPO");x.add_argument("--limit",type=int,default=10,help="most releases returned (default: %(default)s)");x.add_argument("--text",action="store_true",help="human-readable lines instead of JSON")
@@ -7916,6 +7967,12 @@ def _main(argv=None):
   elif ns.cmd=="enrollment-progress":o=enrollment_progress(ns.owner,provider=ns.provider,source=ns.source,repos=[x.strip() for x in ns.repos.split(",") if x.strip()] if ns.repos else None,heads=load_child_heads(ns.heads) if ns.heads else None,include_forks=ns.include_forks,transport=transport)
   elif ns.cmd=="subtree-sync":o=subtree_sync(ns.root,ns.prefix,ns.remote,ns.branch,direction=ns.direction,squash=ns.squash,write=ns.write,message=ns.message,timeout=ns.git_timeout,remote_compare_ref=ns.remote_compare_ref)
   elif ns.cmd=="subtree-split":o=git_subtree_split(ns.root,ns.prefix,ns.revision,timeout=ns.timeout)
+  elif ns.cmd=="tooling":
+   if len(ns.tool)!=len(set(ns.tool)):raise ValueError("tooling keys must have exactly one canonical source")
+   o=tooling_observations([name for name in ns.tool if name!="python"],include_python="python" in ns.tool,distributions=ns.distribution)
+   if ns.output:
+    ns.output.write_text(json.dumps(o,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    return 0
   elif ns.cmd=="repo-metadata":
    if not ns.repository:raise ValueError("--repository or GITHUB_REPOSITORY required")
    if ns.format=="v1":

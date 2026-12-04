@@ -2415,6 +2415,74 @@ def test_tool_versions_stdout_only_keeps_stderr_private(monkeypatch):
     assert g.tool_versions(["node"], stdout_only=True) == {}
 
 
+
+def test_tooling_observations_only_requests_declared_owners(monkeypatch):
+    calls = []
+    def versions(commands, *, include_python=False):
+        calls.append((commands, include_python))
+        return {"python": "3.12.8", "git": "2.45.1", "npx": "9.0.0"}
+    monkeypatch.setattr(g, "tool_versions", versions)
+    monkeypatch.setattr(g, "observe_package_version", lambda name: {"pytest": "9.0.0", "stagehand": None}[name])
+    record = g.tooling_observations(("git",), include_python=True, distributions=("pytest", "stagehand"))
+    assert calls == [(("git",), True)]
+    assert set(record) == {"generated_at_utc", "runtime", "commands", "packages"}
+    assert record["runtime"] == {"python": "3.12.8"}
+    assert record["commands"] == {"git": "2.45.1"}
+    assert record["packages"] == {"pytest": "9.0.0"}
+
+
+@pytest.mark.parametrize("commands,python,distributions", [
+    (("git", "git"), False, ()),
+    (("git",), False, ("git",)),
+    ((), True, ("python",)),
+    ((), False, ("pytest", "pytest")),
+])
+def test_tooling_duplicate_owners_fail_before_any_probe(monkeypatch, commands, python, distributions):
+    def unexpected(*args, **kwargs):
+        pytest.fail("ambiguous owners must fail before observations")
+    monkeypatch.setattr(g, "tool_versions", unexpected)
+    monkeypatch.setattr(g, "observe_package_version", unexpected)
+    with pytest.raises(ValueError, match="exactly one canonical source"):
+        g.tooling_observations(commands, include_python=python, distributions=distributions)
+
+
+@pytest.mark.parametrize("version,expected", [
+    ("9.0.0", "9.0.0"), ("1!2.3rc1.post2.dev3+abc", "1!2.3rc1.post2.dev3+abc"),
+    ("private malformed value", None), ("1." + "2" * 32, None), (None, None),
+])
+def test_observe_package_version_omits_invalid_or_missing(monkeypatch, version, expected):
+    from importlib import metadata
+    def observed(name):
+        if version is None:
+            raise metadata.PackageNotFoundError(name)
+        return version
+    monkeypatch.setattr(metadata, "version", observed)
+    assert g.observe_package_version("pytest") == expected
+
+
+def test_tooling_cli_stdlib_empty_groups_and_output_file(tmp_path):
+    import platform
+    env = {**os.environ, "PATH": str(tmp_path), "PYTHONPATH": ""}
+    args = [sys.executable, "-S", str(ROOT / "gh_identity.py"), "tooling",
+            "--tool", "python", "--tool", "git", "--distribution", "definitely-not-installed-fixture"]
+    result = subprocess.run(args, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    record = json.loads(result.stdout)
+    assert record["runtime"] == {"python": platform.python_version()}
+    assert record["commands"] == record["packages"] == {}
+    path = tmp_path / "versions.json"
+    written = subprocess.run([*args, "--output", str(path)], cwd=tmp_path, env=env,
+                             capture_output=True, text=True, timeout=15)
+    assert written.returncode == 0, written.stderr
+    assert written.stdout == ""
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert {key: val for key, val in record.items() if key != "generated_at_utc"} == {
+        key: val for key, val in saved.items() if key != "generated_at_utc"}
+    duplicate = subprocess.run([*args, "--distribution", "python"], cwd=tmp_path, env=env,
+                               capture_output=True, text=True, timeout=15)
+    assert duplicate.returncode != 0 and not duplicate.stdout
+
+
 def test_tool_versions_is_explicit_and_allowlisted():
     assert g.tool_versions() == {}
     with pytest.raises(ValueError):
