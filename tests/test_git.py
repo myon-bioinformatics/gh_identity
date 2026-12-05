@@ -408,6 +408,36 @@ def test_ls_files_is_nul_safe_and_bounded(repo):
     assert g.git_ls_files(repo, max_files=1)["truncated"]
 
 
+def test_tracked_file_bytes_counts_current_unicode_files_not_head_or_untracked(repo):
+    (repo / "a.txt").write_bytes(b"changed")
+    (repo / "space 日本語.txt").write_bytes("日本語".encode("utf-8"))
+    (repo / "untracked").write_bytes(b"ignore")
+    assert g.git_tracked_file_bytes(repo) == 16
+    (repo / "a.txt").unlink()
+    assert g.git_tracked_file_bytes(repo) == 9
+    (repo / "a.txt").mkdir()
+    assert g.git_tracked_file_bytes(repo) == 9
+
+
+@pytest.mark.parametrize("limits", [{"max_files": 1}, {"max_bytes": 1}])
+def test_tracked_file_bytes_rejects_partial_inventory(repo, limits):
+    with pytest.raises(RuntimeError, match="truncated"):
+        g.git_tracked_file_bytes(repo, **limits)
+
+
+def test_tracked_file_bytes_preserves_per_path_file_symlink_semantics(repo):
+    target = repo / "a.txt"
+    target.write_bytes(b"abc")
+    (repo / "space 日本語.txt").unlink()
+    link = repo / "space 日本語.txt"
+    try:
+        link.symlink_to(target.name)
+    except OSError as error:
+        pytest.skip(f"file symlinks unavailable: {error}")
+    assert g.git_tracked_file_bytes(repo) == 6
+
+
+
 def test_ls_files_can_include_untracked_but_not_ignored(repo):
     (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
     (repo / "new 日本語.txt").write_text("new\n", encoding="utf-8")
