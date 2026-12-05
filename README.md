@@ -674,8 +674,12 @@ rendering so they cannot disagree about the corrected inline declarations.
 
 Read-only checkout observations now live in this standalone file, migrated from
 parent `git_inspector.py` at `380d877`. Public APIs are `git_status`, `git_ls_files`,
-`git_diff`, `git_log`, `git_log_numstat`, `git_show`, `git_blame`, `git_grep` and
+`git_tracked_file_bytes`, `git_diff`, `git_log`, `git_log_numstat`, `git_show`, `git_blame`, `git_grep` and
 `git_check_ignore`. Existing GitHub operations and `local_identity` remain separate.
+`git_tracked_file_bytes(root)` sums actual sizes of tracked worktree file paths
+(including file symlink targets), excludes missing files, directories and untracked
+paths, and rejects a truncated inventory. It is a logical byte total, not a
+filesystem allocation or Git object size.
 CLI examples: `python gh_identity.py git-status --root PATH`,
 `python gh_identity.py git-diff --root PATH`,
 `python gh_identity.py git-blame --root PATH --path FILE`.
