@@ -1127,6 +1127,35 @@ def test_missing_remote(repo_local_position):
         g.remote_repository(repo_local_position, remote="--upload-pack=x")
 
 
+def test_checkout_tree_identity_is_actual_head_without_path_inventory(repo_local_position, monkeypatch):
+    root = repo_local_position
+    old = _git_tester(root, "rev-parse", "HEAD")
+    old_tree = _git_tester(root, "rev-parse", "HEAD^{tree}")
+    monkeypatch.setenv("GITHUB_SHA", "f" * 40)
+    missing = g.checkout_tree_identity(root)
+    assert missing == {"schema": "gh-identity-checkout-tree/1", "repository": None,
+                       "remote": "origin", "remote_reason": "no_remote",
+                       "commit_sha": old, "root_tree_sha": old_tree}
+    _git_tester(root, "remote", "add", "origin", "https://user:fixture-secret@github.com/owner/repo.git")
+    (root / "a.txt").write_text("new\n")
+    (root / "untracked").write_text("not part of the commit")
+    dirty = g.checkout_tree_identity(root)
+    assert (dirty["commit_sha"], dirty["root_tree_sha"]) == (old, old_tree)
+    assert dirty["repository"] == "owner/repo" and dirty["remote_reason"] is None
+    assert "fixture-secret" not in json.dumps(dirty)
+    _git_tester(root, "add", "a.txt")
+    _git_tester(root, "commit", "-qm", "next")
+    new = g.checkout_tree_identity(root)
+    assert new["commit_sha"] != old and new["root_tree_sha"] != old_tree
+    _git_tester(root, "switch", "--detach", old)
+    _git_tester(root, "replace", old, new["commit_sha"])
+    assert g.checkout_tree_identity(root) == dirty
+    _git_tester(root, "replace", "-d", old)
+    scope = g.git_scope_identity(root, paths=["a.txt"])
+    assert (scope["commit_sha"], scope["root_tree_sha"]) == (old, old_tree)
+    assert (root / "untracked").read_text() == "not part of the commit"
+
+
 def test_position_counts_changes_and_relative_dir(repo_local_position):
     _git(repo_local_position, "remote", "add", "origin", "https://github.com/owner/repo.git")
     (repo_local_position / "a.txt").write_text("changed\n")

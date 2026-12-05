@@ -173,6 +173,34 @@ class T(unittest.TestCase):
  def test_resolve_ref(self):
   with mock.patch.object(g,"request",return_value={"sha":"A"*40}):
    self.assertEqual(g.resolve_ref("o/r","main")["sha"],"a"*40)
+ def test_resolve_ref_with_root_tree_uses_one_commit_response(self):
+  sha,tree="a"*40,"b"*40
+  payload={"sha":sha,"commit":{"tree":{"sha":tree}}}
+  for ref in ("main","refs/heads/main",sha,sha.upper()):
+   with self.subTest(ref=ref), mock.patch.object(g,"request",return_value=payload) as req:
+    result=g.resolve_ref("o/r",ref,include_tree=True)
+    self.assertEqual(result["schema"],"gh-identity-ref/1")
+    self.assertEqual((result["sha"],result["root_tree_sha"]),(sha,tree))
+    self.assertEqual(result["ref"],ref)
+    self.assertEqual(req.call_count,1)
+    self.assertEqual(req.call_args.args[0],"GET")
+    self.assertIn("/commits/",req.call_args.args[1])
+  with mock.patch.object(g,"request",return_value=payload):
+   self.assertNotIn("root_tree_sha",g.resolve_ref("o/r","main"))
+ def test_resolve_ref_with_tree_rejects_missing_or_mismatched_identity(self):
+  sha,tree="a"*40,"b"*40
+  for payload,code in (
+   ({"sha":sha},"invalid_tree_identity"),
+   ({"sha":sha,"commit":{"tree":{"sha":"short"}}},"invalid_tree_identity"),
+   ({"sha":"c"*40,"commit":{"tree":{"sha":tree}}},"invalid_commit"),
+  ):
+   with self.subTest(payload=payload), mock.patch.object(g,"request",return_value=payload) as req:
+    with self.assertRaises(g.Error) as exc:g.resolve_ref("o/r",sha,include_tree=True)
+    self.assertEqual(exc.exception.code,code)
+    self.assertEqual(req.call_count,1)
+  with mock.patch.object(g,"request") as req:
+   with self.assertRaises(ValueError):g.resolve_ref("o/r","main",include_tree=1)
+   req.assert_not_called()
  def test_transport_after_subcommand(self):
   with mock.patch.object(g,"repository",return_value={"ok":1}) as fn, mock.patch("builtins.print"):
    self.assertEqual(g.main(["repo","o/r","--transport","urllib"]),0)

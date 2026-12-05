@@ -1577,9 +1577,24 @@ def _resolve_commit_data(r,ref,transport,timeout):
  if not isinstance(sha,str) or not re.fullmatch(r"[0-9a-fA-F]{40}",sha):raise Error("invalid_commit")
  return sha.lower(),d
 
-def resolve_ref(r,ref,transport="auto",timeout=30):
- r=repo(r);sha,_=_resolve_commit_data(r,ref,transport,timeout)
- return {"schema":"gh-identity-ref/1","repository":r,"ref":ref,"sha":sha,"observed_at":now()}
+def resolve_ref(r,ref,transport="auto",timeout=30,*,include_tree=False):
+ """Resolve one ref; optionally retain its root tree from the same response.
+
+ No tree listing or blob retrieval. When requested, missing tree evidence
+ or a commit response differing from an explicit full SHA is an error.
+ The tree is Git object identity, not evidence of checkout bytes or CI.
+ """
+ if type(include_tree) is not bool:raise ValueError("include_tree must be boolean")
+ r=repo(r);sha,commit=_resolve_commit_data(r,ref,transport,timeout)
+ result={"schema":"gh-identity-ref/1","repository":r,"ref":ref,"sha":sha,"observed_at":now()}
+ if include_tree:
+  if re.fullmatch(r"[0-9a-fA-F]{40}",ref) and sha!=ref.lower():raise Error("invalid_commit")
+  detail=commit.get("commit")
+  root=detail.get("tree") if isinstance(detail,dict) else None
+  root_sha=root.get("sha") if isinstance(root,dict) else None
+  if not _is_sha(root_sha):raise Error("invalid_tree_identity")
+  result["root_tree_sha"]=root_sha
+ return result
 def _tree_patterns(values):
  if not isinstance(values,(tuple,list)):raise ValueError("exclusions must be a list of patterns")
  for p in values:
@@ -1607,12 +1622,8 @@ def _tree_entry(entry,*,recursive=False):
 def _bulk_tree(r,ref,transport,timeout):
  # A commit response ties the root tree identity to one resolved commit. Never
  # accept a different response SHA or infer absence from a truncated tree.
- commit_sha,commit=_resolve_commit_data(r,ref,transport,timeout)
- if re.fullmatch(r"[0-9a-fA-F]{40}",ref) and commit_sha!=ref.lower():raise Error("invalid_commit")
- detail=commit.get("commit")
- root=detail.get("tree") if isinstance(detail,dict) else None
- root_sha=root.get("sha") if isinstance(root,dict) else None
- if not _is_sha(root_sha):raise Error("invalid_tree_identity")
+ resolved=resolve_ref(r,ref,transport,timeout,include_tree=True)
+ commit_sha,root_sha=resolved["sha"],resolved["root_tree_sha"]
  _BUDGET.get().charge("pages",1)
  doc=request("GET",f"repos/{r}/git/trees/{root_sha}?recursive=1",transport=transport,timeout=timeout)
  if not isinstance(doc,dict) or doc.get("sha")!=root_sha:raise Error("invalid_tree_identity")
@@ -3264,6 +3275,39 @@ def git_ls_files(root=".", *, include_untracked=False, max_files=10_000,
 
 
 
+def _git_commit_tree(root, revision):
+    """Pin the commit first, then resolve that exact object's root tree."""
+    revision = _git_ref(revision)
+
+    def resolve(spec):
+        raw, truncated, _ = _git_run(
+            root, ["--no-replace-objects", "rev-parse", "--verify", "--end-of-options", spec],
+            max_bytes=4096)
+        oid = _git_decode(raw).strip()
+        if truncated or not _is_sha(oid, oid=True):
+            raise GitInspectionError("invalid Git object identity")
+        return oid
+
+    commit = resolve(revision + "^{commit}")
+    return commit, resolve(commit + "^{tree}")
+
+
+def checkout_tree_identity(root=".", *, remote="origin"):
+    """Observe the actual local HEAD commit/tree without listing any paths.
+
+    The configured remote name is an observation, not remote authentication;
+    a missing/non-GitHub remote stays None. Never infer from GITHUB_SHA.
+    Committed tree identity does not prove clean or complete worktree bytes,
+    runtime closure, or test success. No fetch, checkout or mutation.
+    """
+    commit, tree = _git_commit_tree(root, "HEAD")
+    origin = remote_repository(root, remote)
+    return {"schema": "gh-identity-checkout-tree/1",
+            "repository": origin["full_name"], "remote": origin["remote"],
+            "remote_reason": origin["reason"],
+            "commit_sha": commit, "root_tree_sha": tree}
+
+
 def git_scope_identity(root=".", *, revision="HEAD", paths, max_bytes=1_000_000):
     """Identify explicit committed input paths, including mode and object OID.
 
@@ -3282,18 +3326,7 @@ def git_scope_identity(root=".", *, revision="HEAD", paths, max_bytes=1_000_000)
         raise ValueError("paths must be literal repository-relative Git paths")
     if len(set(paths)) != len(paths):
         raise ValueError("duplicate scope path")
-    revision = _git_ref(revision)
-    def resolve(spec):
-        raw, truncated, _ = _git_run(
-            root, ["--no-replace-objects", "rev-parse", "--verify", "--end-of-options", spec],
-            max_bytes=4096)
-        oid = _git_decode(raw).strip()
-        if truncated or not _is_sha(oid, oid=True):
-            raise GitInspectionError("invalid Git object identity")
-        return oid
-
-    commit = resolve(revision + "^{commit}")
-    tree = resolve(commit + "^{tree}")
+    commit, tree = _git_commit_tree(root, revision)
     raw, truncated, _ = _git_run(
         root, ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z",
                "-t", "--full-tree", commit, "--", *paths], max_bytes=max_bytes)
