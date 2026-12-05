@@ -98,6 +98,24 @@ Unknown fields raise ValueError. All content calls share existing gh/urllib
 transports and byte/time budgets. Permission/404/oversize failures are errors,
 not successful empty content. `pr()` retains its compact state/head/base API.
 
+### Commit/tree identity without a tree listing
+
+`resolve_ref(repository, ref, include_tree=True)` returns the existing resolved
+`sha` plus `root_tree_sha` from one commit response. It rejects missing/invalid
+tree identity and disagreement with an explicit full requested SHA. It never
+enumerates a tree or fetches a blob. The existing bulk tree reader uses the
+same resolver before enumerating entries when a caller actually needs them.
+
+`checkout_tree_identity(root, remote="origin")` observes the actual local HEAD
+commit and its root tree without listing paths, including detached checkouts.
+The configured GitHub repository is reported without credentials, or null with
+a reason if unavailable. Both local scope inspection and this observation use
+the same no-replace-object commit/tree resolver. A configured remote is not
+authentication; committed object IDs do not establish worktree cleanliness,
+dependency closure, run/attempt provenance, or successful tests. Compare the
+independently resolved and observed identities in the caller's evidence scope.
+No fetch, checkout or write is performed by either observation.
+
 ### Git history versus GitHub discussion data
 
 Git stores commit messages, trees and blobs, so local show/log/diff/blame can
