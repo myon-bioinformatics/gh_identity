@@ -1368,3 +1368,67 @@ def test_overlay_checkout_refuses_symlink_target_and_missing_tracked_file(tmp_pa
     with pytest.raises(g.GitInspectionError, match="tracked regular files"):
         g.overlay_checkout(source, dest, "child", committed=False, write=True)
     assert (dest / "child" / "keep").read_text() == "safe"
+
+
+def test_committed_scope_identity_distinguishes_inputs_from_enclosing_tree(tmp_path):
+    repo = tmp_path / "repo"
+    _git_tester(tmp_path, "init", "-q", "-b", "main", str(repo))
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("x = 1\n")
+    (repo / "[literal]").write_text("literal\n")
+    (repo / "other").write_text("before\n")
+    _git_tester(repo, "add", ".")
+    _git_tester(repo, "commit", "-qm", "baseline")
+    paths = ["src", "src/a.py", "[literal]"]
+    before = g.git_scope_identity(repo, paths=paths)
+    assert [row["path"] for row in before["entries"]] == ["[literal]", "src", "src/a.py"]
+    assert before["entries"][1]["kind"] == "tree"
+    assert before["entries"][2]["mode"] == "100644"
+    assert before["commit_sha"] == _git_tester(repo, "rev-parse", "HEAD")
+    assert before["root_tree_sha"] == _git_tester(repo, "rev-parse", "HEAD^{tree}")
+
+    (repo / "other").write_text("unrelated\n")
+    _git_tester(repo, "add", ".")
+    _git_tester(repo, "commit", "-qm", "concurrent unrelated change")
+    after = g.git_scope_identity(repo, paths=list(reversed(paths)))
+    assert after["commit_sha"] != before["commit_sha"]
+    assert after["root_tree_sha"] != before["root_tree_sha"]
+    assert after["scope_sha256"] == before["scope_sha256"]
+    assert after["entries"] == before["entries"]
+    assert g.git_scope_identity(repo, revision=before["commit_sha"], paths=paths) == before
+
+    # A dirty checkout is deliberately not a committed input observation.
+    (repo / "src" / "a.py").write_text("x = 2\n")
+    assert g.git_scope_identity(repo, paths=paths) == after
+    _git_tester(repo, "add", ".")
+    _git_tester(repo, "commit", "-qm", "input changed")
+    changed = g.git_scope_identity(repo, paths=paths)
+    assert changed["scope_sha256"] != before["scope_sha256"]
+    assert changed["entries"][1]["oid"] != before["entries"][1]["oid"]
+    _git_tester(repo, "update-index", "--chmod=+x", "src/a.py")
+    _git_tester(repo, "commit", "-qm", "mode changed")
+    mode = g.git_scope_identity(repo, paths=paths)
+    assert mode["entries"][2]["oid"] == changed["entries"][2]["oid"]
+    assert mode["entries"][2]["mode"] == "100755"
+    assert mode["scope_sha256"] != changed["scope_sha256"]
+    _git_tester(repo, "rm", "-f", "src/a.py")
+    _git_tester(repo, "commit", "-qm", "input removed")
+    with pytest.raises(g.GitInspectionError, match="missing"):
+        g.git_scope_identity(repo, paths=paths)
+
+
+def test_committed_scope_identity_rejects_incomplete_and_nonliteral_scope(tmp_path):
+    repo = tmp_path / "repo"
+    _git_tester(tmp_path, "init", "-q", "-b", "main", str(repo))
+    (repo / "file").write_text("data\n")
+    _git_tester(repo, "add", ".")
+    _git_tester(repo, "commit", "-qm", "baseline")
+    for paths in ([], "file", ["file", "file"], ["../file"], ["/file"], ["./file"], ["file/"], ["a//b"]):
+        with pytest.raises(ValueError):
+            g.git_scope_identity(repo, paths=paths)
+    for paths in (["missing"], ["*"], ["file", "missing"]):
+        with pytest.raises(g.GitInspectionError, match="missing"):
+            g.git_scope_identity(repo, paths=paths)
+    with pytest.raises(g.GitInspectionError, match="incomplete"):
+        g.git_scope_identity(repo, paths=["file"], max_bytes=1)
+    assert _git_tester(repo, "status", "--porcelain") == ""
