@@ -47,7 +47,7 @@ The `capabilities` command includes `git_version` and `gh_version` by default, i
 
 ## Python compatibility
 
-Python 3.11 and newer is the compatibility target declared by `project.requires-python` in `pyproject.toml`. The pytest CI lane requires a managed Python 3.15 interpreter. The result parity workflow runs the same vendor lock check on Python 3.11–3.14 and compares each output to the Python 3.15 result by SHA-256.
+Python 3.12 and newer is the compatibility target declared by `project.requires-python` in `pyproject.toml`. The pytest CI lane requires a managed Python 3.15 interpreter. The result parity workflow runs the same vendor lock check on Python 3.12–3.14 and compares each output to the Python 3.15 result by SHA-256.
 
 ## Quick start
 
@@ -1719,12 +1719,12 @@ provenance under `_about`); HTML fixtures are built in Python. Select an area wi
 ## Runtime and development Python policy
 
 The standard-library runtime, including standalone and vendored copies, supports
-Python 3.11+. CI uses Python 3.15 for pytest. A pull request that changes only
+Python 3.12+. CI uses Python 3.15 for pytest. A pull request that changes only
 recognized test files runs those files. Implementation changes, shared fixtures,
 unknown paths, and unreliable diffs trigger the full suite. Product changes on
 pushes, scheduled runs, and manual runs also run the full suite. Whenever the
 core tests are selected, CI runs them with `python -S` before pytest.
-Development/test environments use Python 3.11+ and a committed uv lock.
+Development/test environments use Python 3.12+ and a committed uv lock.
 
 ```sh
 uv sync --locked --python 3.11
@@ -1733,10 +1733,10 @@ python -S -m unittest discover -s tests -p test_core.py -v
 ```
 
 `pyproject.toml` is the canonical Python requirement and development dependency
-definition: `project.requires-python = ">=3.11"` applies to source runtime support
+definition: `project.requires-python = ">=3.12"` applies to source runtime support
 as well as development. The runtime has no third-party dependencies, and
 the `dev` dependency group lists the only test tool (pytest). A copied `.py` file does
-not read this project metadata; consumers must select Python 3.11+ themselves.
+not read this project metadata; consumers must select Python 3.12+ themselves.
 This policy does not update consumers' vendored files or interpreter settings.
 CI gets Python from setup-uv
 v10.3.3 (`actions/setup-python` is not used) and uses the latest uv. Setup actions
@@ -1767,7 +1767,7 @@ parent `gh_ops.py git-push`.
 `gh_identity.py` through the vendored shared launcher `vendor/py_launch.cjs` (pinned in
 `vendor.lock.json`); there is no per-tool `.cjs` wrapper. Arguments, stdin/stdout/stderr and the
 exit code are passed through unchanged; Python runs with `-S`. `GH_IDENTITY_PYTHON` picks
-the interpreter, which must be Python 3.11+ for supported use. A Node older than 26 exits 2. The pinned shared
+the interpreter, which must be Python 3.12+ for supported use. A Node older than 26 exits 2. The pinned shared
 launcher still probes for Python 3.9+; that discovery threshold is not this tool's
 support policy and does not read `pyproject.toml`. Launcher failures (no Python
 meeting that probe, spawn error, signal) exit 2. The launcher and its vendor pin

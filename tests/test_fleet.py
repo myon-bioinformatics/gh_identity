@@ -120,11 +120,9 @@ class TestCIPythonSetup(unittest.TestCase):
     def test_python_support_metadata_and_ci_agree(self):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-        self.assertEqual(project["project"]["requires-python"], ">=3.11")
+        self.assertEqual(project["project"]["requires-python"], ">=3.12")
         self.assertEqual(lock["requires-python"], project["project"]["requires-python"])
         self.assertEqual(project["project"]["dependencies"], [])
-        self.assertIsNot(project["tool"]["uv"].get("package"), False)
-        self.assertEqual(project["tool"]["uv"]["dependency-groups"]["dev"]["requires-python"], ">=3.11")
         test = job_text(".github/workflows/ci.yml", "test")
         self.assertIn("python -S -m scripts.ci_checks run-tests --junitxml reports/junit.xml", test)
         ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")

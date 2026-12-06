@@ -1,6 +1,6 @@
 version = 1
 revision = 5
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 [[package]]
 name = "colorama"
@@ -21,13 +21,10 @@ dev = [
     { name = "pytest" },
 ]
 
-[package.group-requires-python]
-dev = ">=3.11"
-
 [package.metadata]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", marker = "python_full_version >= '3.11'", specifier = ">=9.1.1" }]
+dev = [{ name = "pytest", specifier = ">=9.1.1" }]
 
 [[package]]
 name = "iniconfig"
