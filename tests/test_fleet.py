@@ -2294,15 +2294,17 @@ def repo(tmp_path):
     return tmp_path
 
 
-def test_v2_records_checkout_head_and_keeps_source_separate(repo):
+def test_record_carries_checkout_head(repo):
     sha = _git(repo, "rev-parse", "HEAD")
-    record = g.repository_metadata(repo, repository=REPO, source_sha="B" * 40, generated_at=GENERATED)
+    record = g.repository_metadata_v1(repo, repository=REPO, env={}, generated_at=GENERATED)
     assert record == {
-        "schema_version": "2.0", "repository": {"full_name": REPO},
-        "head": {"sha": sha, "branch": "main", "detached": False,
+        "schema_version": "1.0", "repository": {"full_name": REPO},
+        "head": {"sha": sha, "short_sha": sha[:8], "branch": "main",
                  "timestamp": "2026-10-11T19:00:00+09:00",
                  "subject": "メタデータ: 件名 «quotes» & emoji 🚀"},
-        "source": {"sha": "b" * 40}, "generated_at": GENERATED}
+        "measurements": {"github_reported_size_bytes": None, "working_tree_bytes": None,
+                         "release_artifact_bytes": None},
+        "tooling": {}, "generated_at": GENERATED}
 
 
 def test_checkout_head_ignores_github_sha(repo, monkeypatch):
@@ -2328,7 +2330,7 @@ def test_checkout_sha_propagates_timeout(monkeypatch):
         g.checkout_sha(timeout=0.03)
 
 
-def test_detached_head_is_null_branch_in_v2_and_detached_in_v1(repo):
+def test_detached_head_is_null_branch_and_labelled_detached(repo):
     _git(repo, "checkout", "-q", "--detach")
     assert g.checkout_head(repo)["branch"] is None and g.checkout_head(repo)["detached"] is True
     v1 = g.repository_metadata_v1(repo, repository=REPO, env={}, generated_at=GENERATED)
@@ -2362,22 +2364,21 @@ def test_v1_shape_and_serialization(repo, tmp_path):
 @pytest.mark.parametrize("kwargs,message", [
     ({"repository": "not-a-repo"}, "owner/name"),
     ({"repository": "a/b/c"}, "owner/name"),
-    ({"repository": REPO, "source_sha": "abc"}, "source_sha"),
     ({"repository": REPO, "expected_sha": "g" * 40}, "expected_sha"),
     ({"repository": REPO, "generated_at": "2026-10-11T10:00:00"}, "timezone"),
     ({"repository": REPO, "generated_at": "yesterday"}, "ISO 8601"),
 ])
 def test_invalid_inputs_are_rejected(repo, kwargs, message):
     with pytest.raises(ValueError, match=message):
-        g.repository_metadata(repo, **kwargs)
+        g.repository_metadata_v1(repo, **kwargs)
 
 
 def test_expected_sha_mismatch_fails_closed_before_writing(repo, tmp_path):
     out = tmp_path / "out"
-    result = run_cli(g.__file__, 'repo-metadata', '--root', str(repo), '--repository', REPO, '--format', 'v1', '--expected-sha', 'f' * 40, '--output-dir', str(out), python_options=('-S',))
+    result = run_cli(g.__file__, 'repo-metadata', '--root', str(repo), '--repository', REPO, '--expected-sha', 'f' * 40, '--output-dir', str(out), python_options=('-S',))
     assert result.returncode == 2 and not out.exists()
     sha = _git(repo, "rev-parse", "HEAD")
-    ok = run_cli(g.__file__, 'repo-metadata', '--root', str(repo), '--repository', REPO, '--format', 'v1', '--expected-sha', sha.upper(), '--output-dir', str(out), python_options=('-S',))
+    ok = run_cli(g.__file__, 'repo-metadata', '--root', str(repo), '--repository', REPO, '--expected-sha', sha.upper(), '--output-dir', str(out), python_options=('-S',))
     assert ok.returncode == 0, ok.stderr
     assert json.loads((out / "repository-metadata.json").read_text(encoding="utf-8"))["head"]["sha"] == sha
 

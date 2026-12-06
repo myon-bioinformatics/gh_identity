@@ -43,7 +43,7 @@ Run `python gh_identity.py` (or `python gh_identity.py overview`) to print a bes
 
 ## Default environment versions
 
-The `capabilities` command includes `git_version` and `gh_version` by default, in addition to existing `git` and `gh` availability booleans. Values are parsed from local `git --version` and `gh --version` (5-second timeout per probe); missing, malformed, or failing probes produce JSON `null` without aborting the command. This does not alter the `repo-metadata` v1/v2 contract.
+The `capabilities` command includes `git_version` and `gh_version` by default, in addition to existing `git` and `gh` availability booleans. Values are parsed from local `git --version` and `gh --version` (5-second timeout per probe); missing, malformed, or failing probes produce JSON `null` without aborting the command. This does not alter the `repo-metadata` contract.
 
 ## Python compatibility
 
@@ -1222,18 +1222,14 @@ and the default branch is used. `--text` prints one block instead of JSON.
 ## Repository metadata (`repo-metadata`)
 
 ```bash
-python gh_identity.py repo-metadata --repository OWNER/NAME [--root PATH] [--source-sha SHA] \
-  [--expected-sha SHA] [--output-dir DIR]                       # minimal v2
-python gh_identity.py repo-metadata --repository OWNER/NAME --format v1 \
-  [--tool python --tool git ...] [--expected-sha SHA] [--output-dir DIR]   # Ironmate v1 compatible
+python gh_identity.py repo-metadata --repository OWNER/NAME [--root PATH] \
+  [--tool python --tool git ...] [--expected-sha SHA] [--output-dir DIR]
 ```
 
 `head` is always the commit actually checked out at `--root`
-(`git rev-parse HEAD`), never `GITHUB_SHA`. `--source-sha` (for example a PR
-head) is recorded separately under `source`. `--expected-sha` fails with exit
+(`git rev-parse HEAD`), never `GITHUB_SHA`. `--expected-sha` fails with exit
 `2` before anything is written. `--output-dir` writes `repository-metadata.json`
-(pretty) and `.jsonl` (one line). Sizes, tool versions and app build data are
-not part of v2. Details, field rules and the Flutter migration path:
+(pretty) and `.jsonl` (one line). Field rules:
 [docs/repository-metadata.md](docs/repository-metadata.md).
 
 ## Workflow-scoped run discovery (PR #28)
