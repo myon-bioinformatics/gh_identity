@@ -231,9 +231,7 @@ An agent should not guess that GitHub CLI lacks a feature. Check installed `gh` 
 
 ## Existing assets to absorb
 
-- browser-test-kit `scripts/gh_ops.py`: urllib fallback, pagination, PR/check/comment/review observation, digest, guarded merge, mutation uncertainty.
-- Ironmate `github_catalog.py`, `github_comment.py`, `github_pr.py`: repo catalog/search, latest-created vs latest-updated, safe comment write, consumer wrapper.
-- myon-bioinformatics `gh_workflow.py`: workflow preflight/dispatch, ref resolution, run receipt, executed-SHA verification.
+- myon-bioinformatics `gh_ops.py` (absorbed the former browser-test-kit copy and `gh_workflow.py` dispatch): urllib fallback, pagination, PR/check/comment/review observation, guarded merge, workflow dispatch.
 - flutter_navigation_basic vendored `gh_ops.py` and `actions_latest.py`: portable consumer and Actions observation.
 - mcp-toolcall-lab vendored gh_ops/MCP adapter: GHI remains canonical, MCP is an adapter.
 - Aoi: comment identity/reply markers, variables, code-vs-results SHA, state concurrency and run receipts; research semantics stay in Aoi.
