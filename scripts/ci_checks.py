@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import sys
@@ -13,8 +12,6 @@ from scripts.cli_support import cli_args as _cli_args
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-SUITE_RE = re.compile(r"^[a-z_]+$")
-
 
 
 def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True,
@@ -90,30 +87,9 @@ def cmd_import_smoke() -> int:
     return 0
 
 
-def select_targets(root: Path, run_all: str, selected_suites: str) -> list[str]:
-    """Resolve safe test_<suite>.py paths from classify-changes outputs."""
-    if run_all != "false":
-        return ["tests"]
-    try:
-        suites = json.loads(selected_suites)
-    except ValueError:
-        return ["tests"]
-    if not isinstance(suites, list) or not suites:
-        return ["tests"]
-    paths: list[str] = []
-    for name in suites:
-        if not isinstance(name, str) or not SUITE_RE.fullmatch(name):
-            return ["tests"]
-        rel = f"tests/test_{name}.py"
-        if not (root / rel).is_file():
-            return ["tests"]
-        paths.append(rel)
-    return paths
-
-
 def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: str) -> int:
     """Run stdlib test_core.py when applicable and execute pytest with JUnit output."""
-    targets = select_targets(root, run_all, selected_suites)
+    targets = _cli_args.suite_paths(root, run_all, selected_suites, "tests/test_{}.py") or ["tests"]
     if targets == ["tests"] or "tests/test_core.py" in targets:
         _run(
             [sys.executable, "-S", "-m", "unittest", "discover", "-s", "tests", "-p", "test_core.py", "-v"],
