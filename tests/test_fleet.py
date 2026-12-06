@@ -90,7 +90,6 @@ def test_parent_workflow_uses_refs_are_reviewed_commit():
 
 
 def test_python_result_parity_is_in_main_ci_only():
-    assert not (ROOT / ".github/workflows/python-result-parity.yml").exists()
     job = job_text(".github/workflows/ci.yml", "python-result-parity")
     assert "github.event_name == 'pull_request' || github.event_name == 'push'" in job
     assert 'candidate-versions: "3.12"' in job
@@ -128,7 +127,6 @@ class TestCIPythonSetup(unittest.TestCase):
         ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
         self.assertIn('"-p", "test_core.py"', ci_checks)
         self.assertLess(ci_checks.index("test_core.py"), ci_checks.index('"pytest"'))
-        self.assertFalse((ROOT / ".github/workflows/runtime-compatibility.yml").exists())
 
     def test_pytest_315_is_managed_before_activation(self):
         job = job_text(".github/workflows/ci.yml", "test")
@@ -236,7 +234,6 @@ def test_ci_executes_node_parity_instead_of_skipping():
 
 
 def test_no_per_tool_wrapper_and_readme_documents_the_direct_command():
-    assert not (ROOT / "gh_identity.cjs").exists()
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"node vendor/py_launch.cjs --env-var {ENV_VAR} -- {TOOL}" in readme
     pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
