@@ -2031,6 +2031,20 @@ class LatestReleaseCommitTests(unittest.TestCase):
         with g.request_stub(routes), self.assertRaisesRegex(g.Error, "invalid_tag_chain"):
             g.latest_release_commit(r)
 
+    def test_tag_commit_follows_annotated_tags_only(self):
+        prefix = "repos/actions/checkout"
+        commit, annotated = "c" * 40, "d" * 40
+        routes = {prefix + "/git/ref/tags/v7.0.1": {"ref": "refs/tags/v7.0.1",
+                      "object": {"type": "tag", "sha": annotated}},
+                  prefix + "/git/tags/" + annotated: {"sha": annotated, "object": {"type": "commit", "sha": commit}}}
+        with g.request_stub(routes):
+            self.assertEqual(g.tag_commit("actions/checkout", "v7.0.1"), commit)
+        routes[prefix + "/git/ref/tags/v7.0.1"]["ref"] = "refs/tags/v7"
+        with g.request_stub(routes), self.assertRaisesRegex(g.Error, "invalid_ref"):
+            g.tag_commit("actions/checkout", "v7.0.1")
+        with self.assertRaisesRegex(g.Error, "invalid_tag"):
+            g.tag_commit("actions/checkout", "")
+
     def test_ambiguous_missing_release_requires_accessible_repository(self):
         r = "owner/repo"
         prefix = "repos/" + r

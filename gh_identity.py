@@ -412,9 +412,17 @@ def latest_release_commit(repository, *, transport="auto", timeout=30):
     tag = release.get("tag_name") if isinstance(release, dict) else None
     if not isinstance(tag, str) or not tag or len(tag) > 1024 or any(ord(c) < 32 for c in tag):
         raise Error("invalid_release_tag")
-    ref = "refs/tags/" + tag
+    return {"tag": tag, "sha": tag_commit(r, tag, transport=transport, timeout=timeout)}
+
+
+def tag_commit(repository, tag, *, transport="auto", timeout=30):
+    """🏷️ Exact commit a tag names: refs/tags/<tag>, following only typed annotated tag objects."""
+    r = repo(repository)
+    if not isinstance(tag, str) or not tag or len(tag) > 1024 or any(ord(c) < 32 for c in tag):
+        raise Error("invalid_tag")
+    options = {"transport": transport, "timeout": timeout}
     row = request("GET", f"repos/{r}/git/ref/tags/{urllib.parse.quote(tag, safe='/')}", **options)
-    if not isinstance(row, dict) or row.get("ref") != ref:
+    if not isinstance(row, dict) or row.get("ref") != "refs/tags/" + tag:
         raise Error("invalid_ref")
     target = row.get("object")
     seen = set()
@@ -423,7 +431,7 @@ def latest_release_commit(repository, *, transport="auto", timeout=30):
         if not _pinned_commit_ref(sha) or sha != sha.lower():
             raise Error("invalid_ref")
         if kind == "commit":
-            return {"tag": tag, "sha": sha}
+            return sha
         if kind != "tag" or sha in seen or len(seen) >= 8:
             raise Error("invalid_tag_chain")
         seen.add(sha)
@@ -8356,7 +8364,7 @@ def main(argv=None):
   return 2
 
 # One outer deadline/budget is shared across nested calls and gh fallback.
-for _name in ("_gh","_url","request","pages","repository","repositories","repository_inventory","rate_limit","releases","latest_release_commit","compare_refs","pr","pr_files","comments","reviews","inline_comments","review_threads","review_observations",
+for _name in ("_gh","_url","request","pages","repository","repositories","repository_inventory","rate_limit","releases","latest_release_commit","tag_commit","compare_refs","pr","pr_files","comments","reviews","inline_comments","review_threads","review_observations",
               "issue","content","content_from_hit","issues","search","pull_requests","run_history","workflow_run_discovery","runs","variable","set_variable","post_comment",
               "resolve_ref","tree","source_identity","remote_file","get","checks_for_sha","observe_pr","workflow","workflows","run","jobs","job_log","failed_job_logs","artifacts","artifact_archive","artifact_file",
               "pages_bounded","item_status","vendor_lock_verify_remote","vendor_matrix","owner_repositories","verify_parent_ref",
