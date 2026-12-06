@@ -1693,8 +1693,23 @@ A40, B40, C40 = "a" * 40, "b" * 40, "c" * 40
 def test_scripted_audit_edges():
     on = AuditGit(first=f"{B40}\n{A40}\n".encode(), cat_p=(0, b"tree t\nparent p1\nparent p2\n\n"),
                   diff=(0, b"tool.py\n"))
-    rows = g._audit_repository("me/up", [_pin("me/up", A40, "L", 3, [None, "tool.py"]), _pin("me/up", A40, "M")],
-                               "/remote/me/up", 30, git_runner=on)
+    class CountedPins(list):
+        walks = 0
+
+        def __iter__(self):
+            self.walks += 1
+            return super().__iter__()
+
+    first = _pin("me/up", A40, "L", 3, [None, "tool.py"])
+    second = _pin("me/up", A40, "M")
+    repeated = _pin("me/up", B40, "N")
+    pins = CountedPins([repeated, first, second, repeated])
+    rows = g._audit_repository("me/up", pins, "/remote/me/up", 30, git_runner=on)
+    assert pins.walks == 1
+    assert [row["commit"] for row in rows] == [A40, B40]
+    assert [row["pins"] for row in rows] == [[first, second], [repeated, repeated]]
+    assert rows[1]["state"] == "ok"
+    assert sum("-p" in call and "cat-file" in call for call in on.calls) == 2
     assert rows[0]["state"] == "drift" and rows[0]["parent_count"] == 2 and rows[0]["kind"] == "merge"
     assert rows[0]["changed"] == ["tool.py"] and rows[0]["since"] == 1
     assert sum(1 for call in on.calls if "--first-parent" in call) == 1
