@@ -3612,7 +3612,7 @@ def git_check_ignore(root=".", paths=(), *, max_paths=1000, max_bytes=1_000_000)
 # ---------------------------------------------------------------------------
 # Repository metadata: one checkout identity shared by every repository.
 # Git identity lives here; app-specific build data (sizes, screens) does not.
-REPOSITORY_METADATA_V1_SCHEMA = "1.0"
+REPOSITORY_METADATA_SCHEMA = "1.0"
 _RM_OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 _RM_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _RM_TOOL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
@@ -7300,11 +7300,11 @@ def tooling_observations(commands=(), *, include_python=False, distributions=())
     }
 
 
-def validate_repository_metadata_v1(record):
-    """The Ironmate repository-metadata v1 contract, field for field."""
+def validate_repository_metadata(record):
+    """The repository-metadata contract (schema 1.0), field for field."""
     if not isinstance(record, dict) or set(record) != {"schema_version", "repository", "head", "measurements", "tooling", "generated_at"}:
         raise ValueError("unexpected or missing top-level fields")
-    if record["schema_version"] != REPOSITORY_METADATA_V1_SCHEMA:
+    if record["schema_version"] != REPOSITORY_METADATA_SCHEMA:
         raise ValueError("unsupported schema_version")
     head = record["head"]
     if not isinstance(head, dict) or set(head) != {"sha", "short_sha", "branch", "timestamp", "subject"}:
@@ -7332,7 +7332,7 @@ def validate_repository_metadata_v1(record):
     return record
 
 
-def repository_metadata_v1(root=".", *, repository, env=None, expected_sha=None, generated_at=None,
+def repository_metadata(root=".", *, repository, env=None, expected_sha=None, generated_at=None,
                            tooling=None, measurements=None):
     """The repository-metadata record (schema 1.0): checkout HEAD, branch label, sizes and tooling.
 
@@ -7352,8 +7352,8 @@ def repository_metadata_v1(root=".", *, repository, env=None, expected_sha=None,
     if extra:
         raise ValueError("unknown measurements: " + ", ".join(sorted(extra)))
     sizes.update(measurements or {})
-    return validate_repository_metadata_v1({
-        "schema_version": REPOSITORY_METADATA_V1_SCHEMA,
+    return validate_repository_metadata({
+        "schema_version": REPOSITORY_METADATA_SCHEMA,
         "repository": {"full_name": full_name},
         "head": {"sha": head["sha"], "short_sha": head["sha"][:8], "branch": branch,
                  "timestamp": head["timestamp"], "subject": head["subject"]},
@@ -7363,7 +7363,7 @@ def repository_metadata_v1(root=".", *, repository, env=None, expected_sha=None,
 
 def write_repository_metadata(record, output_dir):
     """repository-metadata.json (pretty) and .jsonl (one line), sorted keys."""
-    validate_repository_metadata_v1(record)
+    validate_repository_metadata(record)
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     pretty = json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
@@ -8177,7 +8177,7 @@ def _main(argv=None):
     return 0
   elif ns.cmd=="repo-metadata":
    if not ns.repository:raise ValueError("--repository or GITHUB_REPOSITORY required")
-   o=repository_metadata_v1(ns.root,repository=ns.repository,expected_sha=ns.expected_sha,generated_at=ns.generated_at,
+   o=repository_metadata(ns.root,repository=ns.repository,expected_sha=ns.expected_sha,generated_at=ns.generated_at,
                             tooling=tool_versions([t for t in ns.tool if t!="python"],include_python="python" in ns.tool))
    if ns.output_dir:write_repository_metadata(o,ns.output_dir)
   elif ns.cmd=="overview":o=overview()

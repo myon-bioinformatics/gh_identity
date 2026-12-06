@@ -1,17 +1,17 @@
 # Repository metadata (schema 1.0)
 
-Status: implemented in `gh_identity.py` (`checkout_head`, `repository_metadata_v1`,
-`validate_repository_metadata_v1`, `tool_versions`, `write_repository_metadata`)
+Status: implemented in `gh_identity.py` (`checkout_head`, `repository_metadata`,
+`validate_repository_metadata`, `tool_versions`, `write_repository_metadata`)
 and the `repo-metadata` CLI. Stdlib only.
 
 | Concern | Where it lives |
 | --- | --- |
-| Repository identity, checkout HEAD SHA, branch label, commit time and subject | gh_identity (`checkout_head`, `repository_metadata_v1`) |
+| Repository identity, checkout HEAD SHA, branch label, commit time and subject | gh_identity (`checkout_head`, `repository_metadata`) |
 | Tool versions (python, git, gh, node, npm, npx) | `tool_versions()` / `--tool` |
 | GitHub-reported size, working-tree size, artifact size | Caller-supplied (`measurements=`) |
 | App version, per-screen sizes, routes | Not here; the app's own build step |
 
-Field rules (`validate_repository_metadata_v1`):
+Field rules (`validate_repository_metadata`):
 
 - `head` is the **checkout identity**: what `git rev-parse HEAD` says at `root`.
   Environment variables never replace it (on `pull_request`, `GITHUB_SHA` is a

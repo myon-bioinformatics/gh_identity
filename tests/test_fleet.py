@@ -2275,7 +2275,7 @@ def test_cli_check(project):
 
 # ──── repository_metadata ─────────────────────────────
 
-# Repository metadata: checkout identity (v2) and the Ironmate v1 adapter.
+# Repository metadata: checkout identity, branch label, sizes and tooling (schema 1.0).
 
 
 GENERATED = "2026-10-11T10:05:00Z"
@@ -2296,7 +2296,7 @@ def repo(tmp_path):
 
 def test_record_carries_checkout_head(repo):
     sha = _git(repo, "rev-parse", "HEAD")
-    record = g.repository_metadata_v1(repo, repository=REPO, env={}, generated_at=GENERATED)
+    record = g.repository_metadata(repo, repository=REPO, env={}, generated_at=GENERATED)
     assert record == {
         "schema_version": "1.0", "repository": {"full_name": REPO},
         "head": {"sha": sha, "short_sha": sha[:8], "branch": "main",
@@ -2333,8 +2333,8 @@ def test_checkout_sha_propagates_timeout(monkeypatch):
 def test_detached_head_is_null_branch_and_labelled_detached(repo):
     _git(repo, "checkout", "-q", "--detach")
     assert g.checkout_head(repo)["branch"] is None and g.checkout_head(repo)["detached"] is True
-    v1 = g.repository_metadata_v1(repo, repository=REPO, env={}, generated_at=GENERATED)
-    assert v1["head"]["branch"] == "detached"
+    record = g.repository_metadata(repo, repository=REPO, env={}, generated_at=GENERATED)
+    assert record["head"]["branch"] == "detached"
 
 
 @pytest.mark.parametrize("env,branch", [
@@ -2342,12 +2342,12 @@ def test_detached_head_is_null_branch_and_labelled_detached(repo):
     ({"GITHUB_REF_NAME": "release/1"}, "release/1"),
     ({}, "main"),
 ])
-def test_v1_branch_label_rule_matches_ironmate(repo, env, branch):
-    assert g.repository_metadata_v1(repo, repository=REPO, env=env, generated_at=GENERATED)["head"]["branch"] == branch
+def test_branch_label_rule(repo, env, branch):
+    assert g.repository_metadata(repo, repository=REPO, env=env, generated_at=GENERATED)["head"]["branch"] == branch
 
 
-def test_v1_shape_and_serialization(repo, tmp_path):
-    record = g.repository_metadata_v1(repo, repository=REPO, env={}, generated_at=GENERATED,
+def test_shape_and_serialization(repo, tmp_path):
+    record = g.repository_metadata(repo, repository=REPO, env={}, generated_at=GENERATED,
                                       tooling={"python": "3.12.3"}, measurements={"working_tree_bytes": 0})
     assert record["head"]["short_sha"] == record["head"]["sha"][:8]
     assert record["measurements"] == {"github_reported_size_bytes": None, "working_tree_bytes": 0,
@@ -2370,7 +2370,7 @@ def test_v1_shape_and_serialization(repo, tmp_path):
 ])
 def test_invalid_inputs_are_rejected(repo, kwargs, message):
     with pytest.raises(ValueError, match=message):
-        g.repository_metadata_v1(repo, **kwargs)
+        g.repository_metadata(repo, **kwargs)
 
 
 def test_expected_sha_mismatch_fails_closed_before_writing(repo, tmp_path):
@@ -2383,8 +2383,8 @@ def test_expected_sha_mismatch_fails_closed_before_writing(repo, tmp_path):
     assert json.loads((out / "repository-metadata.json").read_text(encoding="utf-8"))["head"]["sha"] == sha
 
 
-def test_v1_validator_rejects_contract_breaks(repo):
-    good = g.repository_metadata_v1(repo, repository=REPO, env={}, generated_at=GENERATED)
+def test_validator_rejects_contract_breaks(repo):
+    good = g.repository_metadata(repo, repository=REPO, env={}, generated_at=GENERATED)
     for mutate in (lambda r: r["head"].update(short_sha="00000000"),
                    lambda r: r["head"].update(sha=r["head"]["sha"].upper()),
                    lambda r: r.update(extra=1),
@@ -2394,7 +2394,7 @@ def test_v1_validator_rejects_contract_breaks(repo):
         broken = json.loads(json.dumps(good))
         mutate(broken)
         with pytest.raises(ValueError):
-            g.validate_repository_metadata_v1(broken)
+            g.validate_repository_metadata(broken)
 
 
 def test_tool_versions_stdout_only_keeps_stderr_private(monkeypatch):
@@ -2487,21 +2487,6 @@ def test_tool_versions_is_explicit_and_allowlisted():
 def test_not_a_git_checkout_is_an_error_not_a_guess(tmp_path):
     with pytest.raises(g.GitInspectionError):
         g.checkout_head(tmp_path)
-
-
-@pytest.mark.skipif(not os.environ.get("IRONMATE_GENERATOR_DIR"),
-                    reason="set IRONMATE_GENERATOR_DIR to the vendored Ironmate generator to compare")
-def test_v1_adapter_matches_ironmate_on_the_same_checkout(repo):
-    sys.path.insert(0, os.environ["IRONMATE_GENERATOR_DIR"])
-    from repository_metadata_generator import record_from_checkout
-    for detach in (False, True):
-        if detach:
-            _git(repo, "checkout", "-q", "--detach")
-        for env in ({}, {"GITHUB_HEAD_REF": "feature/x"}, {"GITHUB_REF_NAME": "main"}):
-            old = record_from_checkout(repo, REPO, env=env, tooling={"python": "3.12.3"})
-            new = g.repository_metadata_v1(repo, repository=REPO, env=env, tooling={"python": "3.12.3"},
-                                           generated_at=old["generated_at"])
-            assert new == old, (detach, env)
 
 
 @pytest.mark.parametrize("version", ["3.12.3", "3.14.0rc1", "3.12.1.post1", "3.13.0.dev2",
