@@ -12,7 +12,7 @@ Single-file, stdlib-only Python interface for portable GitHub identity and opera
 - Keeps repository / PR / SHA / review / comment / workflow / run identity explicit
 - Bounded, digest-first output for long GitHub threads
 - Guarded writes with dry-run/verification and mutation-uncertainty handling
-- Designed to absorb the proven GitHub-operation patterns currently spread across BrowserTestKit, Ironmate, Flutter, mcp-toolcall-lab and Aoi
+- Designed to absorb the proven GitHub-operation patterns currently spread across BrowserTestKit, Ironmate, Flutter, MAKIMONO and Aoi
 
 ## Architecture and visual identity
 
@@ -555,7 +555,7 @@ matched, 1 drift, 2 runner error. Python: `html_roundtrip(markdown_module, web_u
 Not a byte-for-byte reversibility claim, a live GitHub layout test, or a CSS/JS check.
 The plain-text `html-content` output is not the round-trip input; keep the original HTML.
 
-Observed with mcp-toolcall-lab's locked markdown.py `c3063e0887c6eb6a531ee774793682ceff8a164d`
+Observed with MAKIMONO's (then mcp-toolcall-lab) locked markdown.py `c3063e0887c6eb6a531ee774793682ceff8a164d`
 (2026-10-09): all cases matched except code (`<pre><code>x\n</code></pre>` gains a trailing
 newline), while all six Markdown forms stabilized, which is why stability alone is
 insufficient. With PySaiyanWeBoo PR #43 (`9ee0232494cb124ed24b79ef87980630bc550e31`) all six
@@ -1543,9 +1543,9 @@ these cases with pytest/JUnit on the latest stable Python (`3.x`).
 ## Read one comment body with short arguments
 
 ```bash
-python gh_identity.py --transport urllib read-comment "https://github.com/myon-bioinformatics/mcp-toolcall-lab/pull/119#pullrequestreview-5495899602"
-python gh_identity.py --transport urllib review myon-bioinformatics/mcp-toolcall-lab 119 5495899602
-python gh_identity.py --transport urllib inline-comment myon-bioinformatics/mcp-toolcall-lab 4252282158
+python gh_identity.py --transport urllib read-comment "https://github.com/myon-bioinformatics/MAKIMONO/pull/119#pullrequestreview-5495899602"
+python gh_identity.py --transport urllib review myon-bioinformatics/MAKIMONO 119 5495899602
+python gh_identity.py --transport urllib inline-comment myon-bioinformatics/MAKIMONO 4252282158
 ```
 
 `read-comment URL` detects `pullrequestreview-`, `discussion_r`, and

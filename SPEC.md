@@ -233,7 +233,7 @@ An agent should not guess that GitHub CLI lacks a feature. Check installed `gh` 
 
 - myon-bioinformatics `gh_ops.py` (absorbed the former browser-test-kit copy and `gh_workflow.py` dispatch): urllib fallback, pagination, PR/check/comment/review observation, guarded merge, workflow dispatch.
 - flutter_navigation_basic vendored `gh_ops.py` and `actions_latest.py`: portable consumer and Actions observation.
-- mcp-toolcall-lab vendored gh_ops/MCP adapter: GHI remains canonical, MCP is an adapter.
+- MAKIMONO vendored gh_ops/MCP adapter: GHI remains canonical, MCP is an adapter.
 - Aoi: comment identity/reply markers, variables, code-vs-results SHA, state concurrency and run receipts; research semantics stay in Aoi.
 - existing git_inspector/repository-metadata producer: connect/reuse; do not fork mature local Git semantics.
 
