@@ -1179,7 +1179,7 @@ def test_numeric_string_pr_normalized_for_graphql_int_variable():
 
 # ──── comment_shortcuts ───────────────────────────────────────────
 
-REPO='myon-bioinformatics/mcp-toolcall-lab'
+REPO='myon-bioinformatics/MAKIMONO'
 
 
 @pytest.mark.parametrize('args,path,ident', [
