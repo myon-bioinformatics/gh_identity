@@ -108,8 +108,7 @@ def test_parent_vendor_ci_uses_only_automatic_main_resolution():
     assert "python -S -m scripts.ci_checks verify-vendor" in job
     assert 'ref: ${{ steps.parent.outputs.sha }}' in job
     ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
-    assert '"repo-identity"' in ci_checks and '"--expected-id"' in ci_checks
-    assert '"--expected-branch", "main"' in ci_checks
+    assert "resolve-parent" not in ci_checks  # the workflow calls repo-identity directly
     assert 'Fetched parent commit does not match the resolved SHA' in ci_checks
     assert '"check", "--manifest", "vendor.lock.json"' in ci_checks
     assert "enforce-rfp: true" in job_text(".github/workflows/ci.yml", "actionlint")
