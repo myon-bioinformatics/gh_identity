@@ -19,39 +19,6 @@ def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True,
     return _cli_args.run_command(_cli_args.Command(argv), cwd=cwd, capture=capture, check=check)
 
 
-def cmd_resolve_parent(root: Path) -> int:
-    """Resolve myon-bioinformatics parent main using gh_identity repo-identity with expected ID guard."""
-    parent = "myon-bioinformatics/myon-bioinformatics"
-    expected_id = "638801160"
-    if not os.environ.get("GITHUB_TOKEN"):
-        raise SystemExit("GITHUB_TOKEN is required to resolve parent main")
-    res = _run(
-        [
-            sys.executable, "-S", str(root / "gh_identity.py"), "repo-identity",
-            parent, "--expected-id", expected_id, "--expected-branch", "main",
-            "--head-only", "--transport", "urllib",
-        ],
-        cwd=root, capture=True,
-    )
-    sha = res.stdout.strip()
-    if not SHA_RE.fullmatch(sha):
-        raise SystemExit("Could not resolve parent ref to a commit SHA")
-    gh_out = os.environ.get("GITHUB_OUTPUT", "").strip()
-    if gh_out:
-        with open(gh_out, "a", encoding="utf-8") as handle:
-            handle.write(f"sha={sha}\n")
-    summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
-    if summary:
-        with open(summary, "a", encoding="utf-8") as handle:
-            handle.write(
-                f"### Shared vendor tool\n\n"
-                f"- Resolved parent SHA: {sha}\n"
-                f"- Source: refs/heads/main\n"
-                f"- Repository id: {expected_id}\n"
-            )
-    return 0
-
-
 def cmd_verify_vendor(root: Path, *, expected_sha: str, event_name: str, ref: str) -> int:
     """Verify .vendor-sync-tools checkout SHA and run vendor_sync check/recreate."""
     tools_dir = root / ".vendor-sync-tools"
@@ -103,7 +70,6 @@ def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: s
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("resolve-parent", help="Resolve parent repository main SHA.")
     vv = sub.add_parser("verify-vendor", help="Verify .vendor-sync-tools and locked vendor snapshot.")
     vv.add_argument("--expected-sha", default=os.environ.get("EXPECTED_SHA", ""), help="Expected parent SHA.")
     vv.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""), help="GitHub event name.")
@@ -114,8 +80,6 @@ def main(argv: list[str] | None = None) -> int:
     rt.add_argument("--run-all", default=os.environ.get("RUN_ALL", "true"), help="classify-changes run_all flag.")
     rt.add_argument("--selected-suites", default=os.environ.get("SELECTED_SUITES", "[]"), help="JSON array of suite names.")
     args = parser.parse_args(argv)
-    if args.command == "resolve-parent":
-        return cmd_resolve_parent(ROOT)
     if args.command == "verify-vendor":
         return cmd_verify_vendor(ROOT, expected_sha=args.expected_sha, event_name=args.event_name, ref=args.ref)
     if args.command == "import-smoke":

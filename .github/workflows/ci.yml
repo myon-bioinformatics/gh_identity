@@ -74,7 +74,7 @@ jobs:
         env:
           # 🔑 without a token the API allows 60 requests an hour per runner IP (shared): 403 now and then
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -S -m scripts.ci_checks resolve-parent
+        run: python -S gh_identity.py repo-identity myon-bioinformatics/myon-bioinformatics --expected-id 638801160 --expected-branch main --head-only --transport urllib --github-output "$GITHUB_OUTPUT"
       - name: Fetch shared vendor tool
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

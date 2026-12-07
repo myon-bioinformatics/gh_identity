@@ -104,7 +104,7 @@ def test_parent_vendor_ci_uses_only_automatic_main_resolution():
         assert re.search(r"(?m)^  " + event + r":", triggers)
     assert "workflow_dispatch:" not in triggers
     job = job_text(".github/workflows/ci.yml", "vendor-locked")
-    assert "python -S -m scripts.ci_checks resolve-parent" in job
+    assert 'python -S gh_identity.py repo-identity myon-bioinformatics/myon-bioinformatics --expected-id 638801160 --expected-branch main --head-only --transport urllib --github-output "$GITHUB_OUTPUT"' in job
     assert "python -S -m scripts.ci_checks verify-vendor" in job
     assert 'ref: ${{ steps.parent.outputs.sha }}' in job
     ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
