@@ -47,7 +47,7 @@ The `capabilities` command includes `git_version` and `gh_version` by default, i
 
 ## Python compatibility
 
-Python 3.12 and newer is the compatibility target declared by `project.requires-python` in `pyproject.toml`. The pytest CI lane requires a managed Python 3.15 interpreter. The result parity workflow runs the same vendor lock check on Python 3.12–3.14 and compares each output to the Python 3.15 result by SHA-256.
+Python 3.12 and newer is the compatibility target declared by `project.requires-python` in `pyproject.toml`. The pytest CI lane requires a managed Python 3.15 interpreter. The result parity workflow runs the same `repo-overview` on Python 3.12 and compares the output to the Python 3.15 result by SHA-256.
 
 ## Quick start
 
@@ -957,66 +957,11 @@ repository (`inbound_refs`, with file and line), references from `DIR` to the
 rest (`outbound_refs`), third-party imports inside `DIR`, and `checks` with an
 overall `ok`. Imports are parsed with `ast`, never executed.
 
-## Vendored files (`vendor-lock-check`, `vendor-lock-verify-remote`, `vendor-plan`, `vendor-matrix`)
+## Vendored files
 
-All read-only; nothing is placed, updated or committed. `vendor-rules.json`,
-`parent-pr.ref.json` and the other parent-repository files named below are
-parent inputs, read from the parent checkout or API; they are not stored in this repository.
-
-```bash
-python gh_identity.py vendor-lock-check [--root .] [--lock vendor.lock.json] [--rules vendor-rules.json]
-python gh_identity.py vendor-lock-verify-remote [--root .] [--lock vendor.lock.json] [--upstream]
-python gh_identity.py vendor-plan [--root .] [--rules vendor-rules.json] --candidate OWNER/REPO:PATH@SHA [...]
-python gh_identity.py vendor-matrix OWNER [--repos a,b,c] [--lock-path vendor.lock.json ...]
-```
-
-- The lock is `vendor-lock/1`, validated exactly like Ironmate `vendor/vendor_sync.py`
-  (`repository, ref, commit, source, destination, blob_sha, sha256`).
-- `vendor-lock-check` also reports a `parent_ref` section for
-  `templates/parent-pr.ref.json` (or the root copy): schema, 40-hex non-zero
-  commit, repository_id and pull_number. Missing is allowed unless
-  `--parent-ref` is given; invalid fails the check. For repository+commit pins
-  without PR metadata, the library helpers `public_github_branch_head`,
-  `public_github_raw_bytes`, and `public_github_repository_check` read the
-  public Atom feed and `raw.githubusercontent.com` (no token).
-- `vendor-lock-check` hashes each destination: `ok`, `missing`,
-  `digest_mismatch`, `header_modified` (only leading `#` lines were added, which
-  breaks byte identity), `symlink`, and `unlocked` files under the vendor roots.
-  With rules, destinations must match the layout and `ref` must be the commit.
-- `vendor-lock-verify-remote` reads `repository@commit:source` through
-  `raw.githubusercontent.com` for pinned commits with the default `auto`
-  transport, otherwise the contents / git blobs API, and compares both digests.
-  Explicit `gh`/`urllib` transports, `request_stub`, and a replaced `request`
-  always use the API path. Public raw failures fall back to that same API path.
-  `--upstream` adds the
-  latest upstream commit touching the source (information only);
-  `--first-parent` requires the pin to be on the source default-branch
-  first-parent history (PR-intermediate commits fail);
-  `--check-parent-ref` checks that `parent-pr.ref.json`'s commit equals the
-  PR's `merge_commit_sha` (merged into the default branch) or `head.sha`
-  (open) and that `repository_id` matches.
-- `vendor-plan` decides `place` or `skip` in a fixed order: pinned 40-hex
-  commit, deny list, upstream exists, standard library only, no relative
-  imports (single file), imported by this project, LICENSE sidecar, then the
-  destination from the layout or an override with a reason.
-  When the LICENSE sidecar exists the decision also carries `license_spdx`,
-  the SPDX id GitHub detects at that commit (`NOASSERTION` = unrecognised,
-  `null` = could not be read); it informs, it never changes `place`/`skip`.
-- `vendor-matrix` reads every repository's lock (default branch) and reports
-  edges, placement roots per consumer, and `pin_mismatch` (one upstream source
-  pinned at different commits).
-
-`vendor-rules/1` (all fields optional except `schema`; defaults shown):
-
-```json
-{"schema": "vendor-rules/1",
- "root": "vendor",
- "require": {"stdlib_only": true, "single_file": true, "imported_by_project": true,
-             "pinned_commit": true, "license_sidecar": true, "unmodified_bytes": true},
- "layout": {"module": "{root}/{basename}", "license": "{root}/{repo}-LICENSE"},
- "deny_sources": [],
- "overrides": [{"repository": "OWNER/REPO", "source": "PATH", "destination": "PATH", "reason": "why"}]}
-```
+vendor-lock/1 checks, remote verification, placement plans and the fleet matrix
+belong to the parent repository's `tools/vendor_sync.py` and
+`tools/vendor_fleet_plan.py`; this tool only reads locks for `duplicate-files`.
 
 ## Files named after each repository (`repo-name-files`)
 
@@ -1088,14 +1033,7 @@ default), and for each copy:
 Groups carry `warnings` (`content_differs`, `unknown_provenance`, `stale_pin`,
 `modified_after_lock`); `counts` summarizes null provenance and stale pins. `--markdown` prints a
 summary table of the top groups for `$GITHUB_STEP_SUMMARY`.
-`enrollment-progress --owner OWNER` reports, for each public consumer, whether
-`provider:source` (default `myon-bioinformatics/gh_identity:gh_identity.py`) is
-in its vendor lock, the pin, whether it is stale, and whether the pin is on the
-provider's first-parent history.
 `subtree-sync-status --mainline main` also reports `source_on_first_parent`.
-`vendor-lock-check` and `vendor-lock-verify-remote` also accept `--ci-check`
-(exit 1 unless ok; with `--upstream`, also when upstream moved) and
-`--markdown` (a table for `$GITHUB_STEP_SUMMARY`).
 
 ## Pin audit (`pin-audit`)
 
