@@ -1763,11 +1763,8 @@ parent `gh_ops.py git-push`.
 `gh_identity.py` through the vendored shared launcher `vendor/py_launch.cjs` (pinned in
 `vendor.lock.json`); there is no per-tool `.cjs` wrapper. Arguments, stdin/stdout/stderr and the
 exit code are passed through unchanged; Python runs with `-S`. `GH_IDENTITY_PYTHON` picks
-the interpreter, which must be Python 3.12+ for supported use. A Node older than 26 exits 2. The pinned shared
-launcher still probes for Python 3.9+; that discovery threshold is not this tool's
-support policy and does not read `pyproject.toml`. Launcher failures (no Python
-meeting that probe, spawn error, signal) exit 2. The launcher and its vendor pin
-are unchanged by this repository's Python policy.
+the interpreter, which must be Python 3.12+ for supported use. A Node older than 26 exits 2. Launcher
+failures (no Python 3.12+, spawn error, signal) exit 2.
 
 ## Focused test discovery
 
