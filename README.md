@@ -1723,7 +1723,7 @@ core tests are selected, CI runs them with `python -S` before pytest.
 Development/test environments use Python 3.12+ and a committed uv lock.
 
 ```sh
-uv sync --locked --python 3.11
+uv sync --locked --python 3.12
 uv run --locked python -m pytest
 python -S -m unittest discover -s tests -p test_core.py -v
 ```

@@ -208,9 +208,8 @@ whole observation. Offline fixtures use synthetic values and cover exact
 identity, caps/timeouts, redaction, BOM/ANSI, redirects, authentication and
 incomplete responses. Live GitHub checks are separate and opt-in.
 
-The runtime and development CI matrices target Python 3.11, 3.12, 3.13 and 3.14,
-plus moving `3.x`, mapped to uv's `3` with a managed interpreter required before
-environment creation. `project.requires-python` in `pyproject.toml` declares the
+CI runs the suite on Python 3.15 and compares deterministic results with 3.12.
+`project.requires-python` in `pyproject.toml` declares the
 Python 3.12+ source/runtime support floor. Passing a given PR's CI is evidence for that
 exact head and tested interpreters, not a promise about an untested future
 release. This job-log addition addresses only its slice of Issue #20. Other
