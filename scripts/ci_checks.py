@@ -25,9 +25,9 @@ def cmd_verify_vendor(root: Path, *, expected_sha: str, event_name: str, ref: st
     actual = _run(["git", "-C", str(tools_dir), "rev-parse", "HEAD"], capture=True).stdout.strip()
     if not SHA_RE.fullmatch(expected_sha) or actual != expected_sha:
         raise SystemExit("Fetched parent commit does not match the resolved SHA")
-    vendor_sync = tools_dir / "vendor_sync.py"
+    vendor_sync = tools_dir / "tools" / "vendor_sync.py"
     if not vendor_sync.is_file():
-        raise SystemExit("Missing vendor_sync.py in .vendor-sync-tools")
+        raise SystemExit("Missing tools/vendor_sync.py in .vendor-sync-tools")
 
     strict = event_name == "schedule" or (event_name == "push" and ref == "refs/heads/main")
     mode = "strict" if strict else "report-only"

@@ -74,7 +74,7 @@ def job_text(path, name):
 def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
     rows = fleet.check_lock(ROOT)
     launcher = rows["vendor/py_launch.cjs"]
-    assert (launcher["repository"], launcher["source"]) == (fleet.PARENT, "py_launch.cjs")
+    assert (launcher["repository"], launcher["source"]) == (fleet.PARENT, "tools/py_launch.cjs")
 
 
 def test_parent_workflow_uses_refs_are_reviewed_commit():
@@ -174,8 +174,8 @@ def test_ci_runs_selected_test_files_or_full_suite(monkeypatch, run_all, suites,
 ])
 def test_vendor_recreate_event_contract(tmp_path, monkeypatch, capsys, event, ref, check_rc, recreate_rc, same_sha, calls, rc):
     from scripts import ci_checks
-    tool = tmp_path / ".vendor-sync-tools" / "vendor_sync.py"
-    tool.parent.mkdir()
+    tool = tmp_path / ".vendor-sync-tools" / "tools" / "vendor_sync.py"
+    tool.parent.mkdir(parents=True)
     tool.touch()
     summary = tmp_path / "summary"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
