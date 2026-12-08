@@ -4622,7 +4622,7 @@ def _vendor_path(value):
 
 
 def validate_vendor_lock(lock):
-    """vendor-lock/1 validation, compatible with Ironmate vendor/vendor_sync.py."""
+    """vendor-lock/1 validation, the same contract as the parent's tools/vendor_sync.py."""
     if not isinstance(lock, dict) or set(lock) != {"schema", "files"} or lock["schema"] != VENDOR_LOCK_SCHEMA:
         raise ValueError("expected vendor-lock/1")
     if not isinstance(lock["files"], list) or not lock["files"]:
