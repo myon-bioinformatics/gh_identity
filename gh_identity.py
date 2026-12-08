@@ -13,7 +13,7 @@ One file on purpose: other repositories vendor it and call its functions by name
    8. 🌿 Local Git
    9. 🧾 Repository metadata primitives (checkout head, remote)
   10. 🌲 Subtree sync between a monorepo and its split repositories
-  11. 📦 Vendored files across repositories
+  11. 📦 Public GitHub reads and remote files across repositories
   12. 🧭 Parent references, enrollment and action pins
   13. 🪪 Identity API
   14. 📍 Where am I
@@ -4600,13 +4600,9 @@ def split_preflight(root=".", prefix=None, revision="HEAD", *, timeout=600, max_
 
 
 # ---------------------------------------------------------------------------
-# 📦 Vendored files across repositories: locks, public GitHub reads, remote files, plans, duplicates
+# 📦 Public GitHub reads and remote files across repositories
 # ---------------------------------------------------------------------------
-VENDOR_LOCK_SCHEMA = "vendor-lock/1"
 _NOT_FOUND_CODES = ("not_found_or_inaccessible", "gh_not_found", "not_found", "http_404")
-_VENDOR_FIELDS = {"repository", "ref", "commit", "source", "destination", "blob_sha", "sha256"}
-
-
 def git_blob_sha(data):
     return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
 
@@ -4618,43 +4614,6 @@ def _vendor_path(value):
     if any(p in ("", ".", "..", ".git") for p in parts) or any(ord(c) < 32 for c in value):
         raise ValueError("unsafe path: " + value)
     return value
-
-
-def validate_vendor_lock(lock):
-    """vendor-lock/1 validation, the same contract as the parent's tools/vendor_sync.py."""
-    if not isinstance(lock, dict) or set(lock) != {"schema", "files"} or lock["schema"] != VENDOR_LOCK_SCHEMA:
-        raise ValueError("expected vendor-lock/1")
-    if not isinstance(lock["files"], list) or not lock["files"]:
-        raise ValueError("files must be a nonempty list")
-    seen = set()
-    for item in lock["files"]:
-        if not isinstance(item, dict) or set(item) != _VENDOR_FIELDS:
-            raise ValueError("invalid file fields")
-        if not isinstance(item["repository"], str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", item["repository"]) \
-                or any(p in (".", "..") for p in item["repository"].split("/")):
-            raise ValueError("expected owner/repository")
-        _vendor_path(item["ref"]); _vendor_path(item["source"])
-        dest = _vendor_path(item["destination"]).casefold()
-        if dest in seen:
-            raise ValueError("duplicate destination")
-        seen.add(dest)
-        for key, n in (("commit", 40), ("blob_sha", 40), ("sha256", 64)):
-            if not isinstance(item[key], str) or not re.fullmatch(f"[0-9a-f]{{{n}}}", item[key]):
-                raise ValueError("invalid " + key)
-    for d in seen:
-        if any(d.startswith(o + "/") for o in seen if o != d):
-            raise ValueError("overlapping destinations")
-    return lock
-
-
-def _load_json_file(path, what):
-    try:
-        with open(path, "rb") as stream:
-            return json.loads(stream.read(8 * 1024 * 1024 + 1))
-    except FileNotFoundError:
-        raise ValueError(what + " not found") from None
-    except json.JSONDecodeError:
-        raise ValueError(what + " is not JSON") from None
 
 
 _PUBLIC_ATOM_COMMIT = re.compile(
@@ -4823,13 +4782,6 @@ def render_remote_file(o):
     return f"{o['repository']}@{o['commit'][:12]}:{o['path']} binary size={o['size']} blob={o['blob_sha']}"
 
 
-DUPLICATE_IGNORE = ("README.md", "LICENSE", "LICENSE.md", "LICENSE.txt", "__init__.py", "conftest.py",
-                    "pyproject.toml", ".gitignore", ".gitattributes", "requirements.txt", "uv.lock",
-                    "package.json", "package-lock.json", "index.html", "index.md", "CHANGELOG.md",
-                    "*.png", "*.webp", "*.jpg", "*.svg", "*.ico", "*-LICENSE", ".github/*", "ci.yml",
-                    "actionlint.yml", "claude.yml", "pages.yml", "vendor.lock.json")
-
-
 def owner_repositories(owner, *, include_forks=False, transport="auto", timeout=30):
     """Repositories listed by the API for user `owner` (type=owner, so org repos are not
     listed), filtered explicitly: visibility public, archived false, forks excluded
@@ -4857,136 +4809,6 @@ def _repo_tree(full, branch, transport, timeout):
         raise Error("truncated_tree")
     files = {e["path"]: e["sha"] for e in inventory["entries"] if e["kind"] == "file"}
     return inventory["commit_sha"], files
-
-def _duplicate_repo_locks(full, ref, paths, lock_paths, transport, timeout):
-    """Read every present lock; conflicting destinations or bad reads fail closed.
-
-    duplicate-files needs a complete provenance map across supported layouts in each repository.
-    """
-    found, entries, folded = [], {}, {}
-    for lp in dict.fromkeys(lock_paths):
-        if lp not in paths:
-            continue
-        meta = request("GET", f"repos/{full}/contents/{lp}?ref={ref}", transport=transport, timeout=timeout)
-        if not isinstance(meta, dict) or meta.get("encoding") != "base64" or not isinstance(meta.get("content"), str):
-            raise Error("invalid_vendor_lock_response")
-        try:
-            lock = validate_vendor_lock(json.loads(base64.b64decode("".join(meta["content"].split()), validate=True)))
-        except (ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
-            raise Error("invalid_vendor_lock") from exc
-        for entry in lock["files"]:
-            dest = entry["destination"]
-            key = dest.casefold()
-            if key in folded and (folded[key] != dest or entries[dest] != entry):
-                raise Error("conflicting_vendor_lock")
-            folded[key] = dest
-            entries[dest] = entry
-        found.append(lp)
-    return found, entries
-
-
-def duplicate_files(owner, repos=None, *, ignore=DUPLICATE_IGNORE, extra_ignore=(), min_repos=2,
-                    lock_paths=("vendor.lock.json", "tool/python/vendor.lock.json", "python/vendor.lock.json"), include_forks=False,
-                    heads=None, transport="auto", timeout=30):
-    """Same basename in several repositories of one owner, with vendor-lock provenance.
-
-    Read-only. Provenance comes only from each repository's vendor-lock/1 entry
-    whose destination is the file; otherwise it is null. `identical` compares
-    git blob SHAs. A copy is `origin` when some lock in the set points to it,
-    and `stale` when its pinned blob differs from the upstream file on the
-    upstream default branch (only when the upstream repository was scanned).
-    """
-    patterns = tuple(ignore) + tuple(extra_ignore)
-    errors = []
-    targets, redacted = _public_targets(owner, repos, include_forks=include_forks, transport=transport, timeout=timeout)
-    scanned, locks, copies = {}, {}, {}
-    for t in targets:
-        full = repo(f"{owner}/{t['name']}")
-        try:
-            sha, files = _repo_tree(full, (heads or {}).get(full) or t["default_branch"] or "HEAD", transport, timeout)
-            found_locks, lock_entries = _duplicate_repo_locks(full, sha, files, lock_paths, transport, timeout)
-        except (Error, ValueError, json.JSONDecodeError) as e:
-            errors.append({"repository": full, "detail": getattr(e, "code", str(e))})
-            continue
-        scanned[full] = {"commit": sha, "files": len(files), "truncated": False,
-                         "lock": found_locks[0] if found_locks else None, "lock_paths": found_locks,
-                         "from_heads": full in (heads or {})}
-        locks[full] = lock_entries
-        for path, blob in files.items():
-            base = path.rsplit("/", 1)[-1]
-            if any(fnmatch.fnmatchcase(base, p) or fnmatch.fnmatchcase(path, p) for p in patterns):
-                continue
-            copies.setdefault(base, []).append({"repository": full, "path": path, "blob_sha": blob})
-    blobs = {}
-    for base, rows in copies.items():
-        for r in rows:
-            blobs[(r["repository"], r["path"])] = r["blob_sha"]
-    pointed = {}
-    for consumer, entries in locks.items():
-        for dest, f in entries.items():
-            pointed.setdefault((f["repository"], f["source"]), []).append(consumer)
-    groups = []
-    for base, rows in sorted(copies.items()):
-        repos_in = {r["repository"] for r in rows}
-        if len(repos_in) < min_repos:
-            continue
-        for r in rows:
-            f = locks.get(r["repository"], {}).get(r["path"])
-            r["provenance"] = None if f is None else {"repository": f["repository"], "source": f["source"], "commit": f["commit"],
-                                                     "lock_blob_sha": f["blob_sha"]}
-            r["origin"] = (r["repository"], r["path"]) in pointed
-            r["consumers"] = sorted(pointed.get((r["repository"], r["path"]), []))
-            stale = None
-            if f is not None:
-                current = blobs.get((f["repository"], f["source"]))
-                if current is not None:
-                    stale = current != f["blob_sha"]
-            r["stale"] = stale
-            r["matches_lock"] = None if f is None else r["blob_sha"] == f["blob_sha"]
-        distinct = len({r["blob_sha"] for r in rows})
-        warnings = []
-        if distinct > 1:
-            warnings.append("content_differs")
-        if any(r["provenance"] is None and not r["origin"] for r in rows):
-            warnings.append("unknown_provenance")
-        if any(r["stale"] for r in rows):
-            warnings.append("stale_pin")
-        if any(r["matches_lock"] is False for r in rows):
-            warnings.append("modified_after_lock")
-        groups.append({"basename": base, "repositories": len(repos_in), "copies": len(rows),
-                       "distinct_contents": distinct, "identical": distinct == 1,
-                       "warnings": warnings, "files": sorted(rows, key=lambda r: (r["repository"], r["path"]))})
-    groups.sort(key=lambda g_: (-g_["repositories"], g_["basename"]))
-    all_rows = [r for g_ in groups for r in g_["files"]]
-    return {"schema": "gh-identity-duplicate-files/1", "write": False, "owner": owner, "scanned": scanned,
-            "errors": errors, "complete": not errors, "aggregation_scope": "complete_repositories_only",
-            "redacted": redacted, "ignore": list(patterns), "groups": groups,
-            "counts": {"groups": len(groups), "copies": len(all_rows),
-                       "null_provenance": sum(r["provenance"] is None for r in all_rows),
-                       "null_provenance_non_origin": sum(r["provenance"] is None and not r["origin"] for r in all_rows),
-                       "stale": sum(bool(r["stale"]) for r in all_rows),
-                       "groups_with_warnings": sum(bool(g_["warnings"]) for g_ in groups)}}
-
-
-def render_duplicates_markdown(o, top=30):
-    """Markdown summary of duplicate-files for GITHUB_STEP_SUMMARY."""
-    c = o["counts"]
-    lines = [f"### Duplicate files ({o['owner']}): {len(o['scanned'])} repositories", "",
-             f"groups {c['groups']}, copies {c['copies']}, null provenance {c['null_provenance']} "
-             f"(non-origin {c['null_provenance_non_origin']}), stale pins {c['stale']}, "
-             f"groups with warnings {c['groups_with_warnings']}", ""]
-    if o["errors"]:
-        lines += [f"**INCOMPLETE: {len(o['errors'])} repositories failed. Counts cover only complete repositories; absence of duplicates or stale pins is not an all-repository result.**", ""]
-        lines += ["errors: " + ", ".join(f"{e['repository']} ({e['detail']})" for e in o["errors"]), ""]
-    lines += ["| basename | repos | versions | null provenance | stale | origin | warnings |", "|---|---|---|---|---|---|---|"]
-    for grp in o["groups"][:max(0, top)]:
-        origin = ", ".join(sorted({f["repository"].split("/", 1)[1] for f in grp["files"] if f["origin"]}))
-        cells = [grp["basename"], grp["repositories"], grp["distinct_contents"],
-                 sum(f["provenance"] is None for f in grp["files"]), sum(bool(f["stale"]) for f in grp["files"]),
-                 origin, " ".join(grp["warnings"])]
-        lines.append("| " + " | ".join(str(x).replace("|", "\\|") for x in cells) + " |")
-    return "\n".join(lines)
-
 
 # ---------------------------------------------------------------------------
 # 🧭 Parent references, enrollment and action pins
@@ -5024,20 +4846,6 @@ def _first_parent_contains(repository, target, *, branch=None, transport="auto",
         if len(rows) < 100:
             return False
     return None
-
-
-def load_child_heads(path):
-    """{owner/name: sha} from the parent's child-heads.json (child-heads/1)."""
-    data = _load_json_file(path, "heads")
-    if not isinstance(data, dict) or not str(data.get("schema", "")).startswith("child-heads/") \
-            or not isinstance(data.get("heads"), dict):
-        raise ValueError("expected child-heads/1")
-    out = {}
-    for name, row in data["heads"].items():
-        if not isinstance(row, dict) or not _is_sha(row.get("sha")):
-            raise ValueError("invalid head entry")
-        out[repo(name)] = row["sha"]
-    return out
 
 
 def _public_targets(owner, repos, *, include_forks=False, transport="auto", timeout=30):
@@ -7548,7 +7356,6 @@ def _cli_parser():
  x=s.add_parser("sync-provenance",help="record or verify which monorepo SHA a subtree sync came from (read-only)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--prefix",help="subtree directory in this repository (required unless --verify)");x.add_argument("--revision",default="HEAD",help="monorepo revision (default: %(default)s)");x.add_argument("--other-root",help="split-out checkout (required unless --verify)");x.add_argument("--other-ref",default="HEAD",help="revision in --other-root (default: %(default)s)");x.add_argument("--other-only-path",action="append",default=[],metavar="GLOB",help="path glob allowed only in --other-root (repeatable)");x.add_argument("--direction",choices=("push","pull"),help="push: prefix to the split repository; pull: the reverse");x.add_argument("--squash",action="store_true",help="the recorded sync used --squash");x.add_argument("--generated-at",help="timestamp to record (default: now, UTC)");x.add_argument("--output-dir",help="also write the record as JSON into this directory");x.add_argument("--verify",metavar="COMMIT",help="check Subtree-Split trailers of COMMIT in --root");x.add_argument("--monorepo-root",help="with --verify: recompute the split there");x.add_argument("--timeout",type=float,default=600,help="seconds allowed for git (default: %(default)s)")
  x=s.add_parser("repo-name-files",help="read-only: files named after each public repository, with raw URL, blob SHA, imports and parent catalog flags");x.add_argument("owner",help="GitHub user or organization");x.add_argument("--repos",help="comma-separated names (default: all public, non-archived, non-fork)");x.add_argument("--parent",help="parent OWNER/REPO (default OWNER/OWNER)");x.add_argument("--parent-ref",default="main",help="parent ref to cross-check (default: %(default)s)");x.add_argument("--include-forks",action="store_true",help="include forked repositories");x.add_argument("--no-raw",action="store_true",help="skip raw.githubusercontent.com fetches")
  x=s.add_parser("split-preflight",help="read-only checklist before splitting a directory into its own repository");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--prefix",required=True,help="subtree directory in this repository");x.add_argument("--revision",default="HEAD",help="monorepo revision (default: %(default)s)");x.add_argument("--timeout",type=float,default=600,help="seconds allowed for git (default: %(default)s)")
- x=s.add_parser("duplicate-files",help="same basename across an owner's repositories, with vendor-lock provenance (read-only)");x.add_argument("--owner",required=True,help="GitHub user or organization");x.add_argument("--repos",help="comma-separated names (default: public, non-archived, non-fork repos owned by --owner)");x.add_argument("--ignore",action="append",default=[],metavar="GLOB",help="additional basename/path patterns to ignore");x.add_argument("--no-default-ignore",action="store_true",help="do not skip the usual shared files (LICENSE, README …)");x.add_argument("--include-forks",action="store_true",help="include forked repositories");x.add_argument("--min-repos",type=int,default=2,help="report a basename found in at least this many repositories (default: %(default)s)");x.add_argument("--heads",help="child-heads.json: scan the recorded commits");x.add_argument("--markdown",action="store_true",help="Markdown summary (for GITHUB_STEP_SUMMARY) instead of JSON");x.add_argument("--top",type=int,default=30,help="groups shown with --markdown")
  x=s.add_parser("pin-audit",help="audit commit pins (workflows, vendor locks, parent-pr.ref.json; optional markdown) with plain git (read-only, no token)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--json",action="append",dest="json_globs",metavar="GLOB",help="JSON glob to scan for pins (repeatable; default: the built-in globs)");x.add_argument("--only",action="append",metavar="OWNER",help="audit pins to repositories of this owner only (repeatable)");x.add_argument("--repo",action="append",default=None,metavar="OWNER/REPO",help="only pins of these repositories (repeatable; blank is unset)");x.add_argument("--require-merge-commit",action="store_true",help="first-parent pin must be a merge; unknown parent count is unknown_parents");x.add_argument("--include-markdown",action="store_true",help="also read README.md and docs/**/*.md for SHAs tied to OWNER/REPO");x.add_argument("--remote-base",default="https://github.com/",help="URL prefix that OWNER/REPO is appended to for git (default: %(default)s)");x.add_argument("--git-timeout",type=float,default=300,help="seconds allowed for git (default: %(default)s)");x.add_argument("--text",action="store_true",help="one line per pinned commit")
  x=s.add_parser("repo-identity",help="public repository id, visibility, default branch, head SHA (read-only)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("--expected-id",type=positive);x.add_argument("--expected-branch");x.add_argument("--head-only",action="store_true",help="emit only the strictly verified branch SHA");x.add_argument("--github-output",help="append KEY=HEAD to a GitHub Actions output file");x.add_argument("--github-output-key",default="sha",help="output key name for --github-output (default: %(default)s)")
  x=s.add_parser("owner-repositories",help="public repositories of a user or org (read-only; no hard-coded names)");x.add_argument("owner",help="GitHub user or organization");x.add_argument("--kind",choices=("auto","user","org"),default="auto",help="owner type; auto asks the API (default: %(default)s)");x.add_argument("--include-forks",action="store_true",help="include forked repositories");x.add_argument("--include-archived",action="store_true",help="include archived repositories")
@@ -7658,9 +7465,6 @@ def _main(argv=None):
     if ns.output_dir:write_sync_provenance(o,ns.output_dir)
   elif ns.cmd=="repo-name-files":o=repo_name_files(ns.owner,[x.strip() for x in ns.repos.split(",") if x.strip()] if ns.repos else None,parent=ns.parent,parent_ref=ns.parent_ref,include_forks=ns.include_forks,fetch_raw=not ns.no_raw,transport=transport)
   elif ns.cmd=="split-preflight":o=split_preflight(ns.root,ns.prefix,ns.revision,timeout=ns.timeout)
-  elif ns.cmd=="duplicate-files":
-   if ns.min_repos<2:raise ValueError("--min-repos must be at least 2")
-   o=duplicate_files(ns.owner,[x.strip() for x in ns.repos.split(",") if x.strip()] if ns.repos else None,ignore=() if ns.no_default_ignore else DUPLICATE_IGNORE,extra_ignore=ns.ignore,min_repos=ns.min_repos,include_forks=ns.include_forks,heads=load_child_heads(ns.heads) if ns.heads else None,transport=transport)
   elif ns.cmd=="repo-identity":
    if ns.head_only and (ns.expected_id is None or ns.expected_branch is None):raise ValueError("head-only requires expected id and branch")
    if ns.github_output is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",ns.github_output_key):
@@ -7790,10 +7594,8 @@ def _main(argv=None):
  elif ns.cmd=="fleet-pr" and ns.text:print(render_fleet_pr(o))
  elif ns.cmd=="pr-checks" and ns.text:print(render_pr_checks(o))
  elif ns.cmd=="merge-readiness" and ns.text:print(render_merge_readiness(o))
- elif ns.cmd=="duplicate-files" and ns.markdown:print(render_duplicates_markdown(o,top=ns.top))
  else:print(json.dumps(o,ensure_ascii=False))
  if ns.cmd=="html-roundtrip":return 0 if o["ok"] else 1
- if ns.cmd=="duplicate-files":return 0 if o["complete"] else 1
  if ns.cmd=="repo-name-files":return 0 if o["complete"] else 1
  if ns.cmd=="pin-audit":return 0 if o["ok"] else 1
  if ns.cmd=="merge-trial":return 3 if o["status"]=="missing_object" else 0 if o["ok"] else 1

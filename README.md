@@ -959,9 +959,11 @@ overall `ok`. Imports are parsed with `ast`, never executed.
 
 ## Vendored files
 
-vendor-lock/1 checks, remote verification, placement plans and the fleet matrix
-belong to the parent repository's `tools/vendor_sync.py` and
-`tools/vendor_fleet_plan.py`; this tool only reads locks for `duplicate-files`.
+vendor-lock/1 checks, remote verification, placement plans, the fleet matrix and
+the cross-repository duplicate-file scan belong to the parent repository
+(`tools/vendor_sync.py`, `tools/vendor_fleet_plan.py`,
+`tools/duplicate_files_report.py`). The scan reads GitHub through this tool's
+`list_owner_repositories`, `tree`, `request` and `operation`.
 
 ## Files named after each repository (`repo-name-files`)
 
@@ -971,8 +973,7 @@ python gh_identity.py repo-name-files OWNER [--repos a,b] [--parent OWNER/REPO] 
 ```
 
 Read-only: search, existence checks and fetches only (no bundling, no writes).
-Targets are the owner's public, non-archived, non-fork repositories (same
-listing as `duplicate-files`). For each repository the candidate names are the
+Targets are the owner's public, non-archived, non-fork repositories. For each repository the candidate names are the
 repository name as written, lowercased, with `-`/`.` replaced by `_`, and that
 lowercased, crossed with `.py`, `.js`, `.mjs`, `.sh`, `.dart`; the top level is
 checked first, then `src/<pkg>/`. Existence comes from one recursive tree read
@@ -1005,34 +1006,6 @@ that was attempted succeeded and matched its blob (failures are listed in
 `raw_errors`), and nothing was truncated or redacted. `--no-raw` skips the
 fetches, so it does not affect the exit code.
 
-## Duplicate files across repositories (`duplicate-files`)
-
-```bash
-python gh_identity.py duplicate-files --owner OWNER [--repos a,b] [--ignore GLOB ...] [--no-default-ignore] \
-  [--include-forks] [--min-repos 2] [--markdown [--top 30]]
-```
-
-Read-only. Repositories are always listed through the API for the user
-(`users/OWNER/repos?type=owner`, so organization repositories are excluded) and
-filtered explicitly: `visibility == public`, `archived == false`, forks
-excluded unless `--include-forks`. Non-public names, including failures to
-read them, are counted as `redacted` and never printed. `--repos` overrides
-the list. `--heads child-heads.json` scans the recorded main SHAs. Each default
-branch tree is read once (no blobs), files are grouped by basename (common
-names such as `README.md`, `LICENSE`, `__init__.py`, `conftest.py`,
-`pyproject.toml`, `.gitignore`, images and workflow names are ignored by
-default), and for each copy:
-
-- `provenance`: the `vendor-lock/1` entry whose `destination` is the file
-  (`repository`, `source`, `commit`, `lock_blob_sha`), otherwise `null`;
-- `origin` / `consumers`: some scanned lock points to this file;
-- `stale`: the pinned blob differs from the upstream file on its default
-  branch (`null` when the upstream was not scanned);
-- `matches_lock`: the copy still has the pinned blob.
-
-Groups carry `warnings` (`content_differs`, `unknown_provenance`, `stale_pin`,
-`modified_after_lock`); `counts` summarizes null provenance and stale pins. `--markdown` prints a
-summary table of the top groups for `$GITHUB_STEP_SUMMARY`.
 `subtree-sync-status --mainline main` also reports `source_on_first_parent`.
 
 ## Pin audit (`pin-audit`)
@@ -1515,12 +1488,6 @@ so the local inspection/config-isolation behavior is unchanged.
 `--json`. The Python `git_status()` API and its structured return value are
 unchanged.
 
-`duplicate-files` rejects truncated trees and failed tree/lock reads, excluding
-the entire affected repository from aggregation. JSON `complete` is false,
-`errors` identifies failures, and counts cover `complete_repositories_only`.
-Markdown explicitly warns that the report is incomplete. Both output formats
-exit 1 on incomplete scans (exit 0 on complete scans); excluded nonpublic
-repositories are outside the scan scope.
 
 ## Several clones at once (fleet)
 
