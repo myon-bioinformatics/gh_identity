@@ -2196,17 +2196,16 @@ FILES = {
 
 
 PARENT = {
-    "vendor-catalog.json": {"schema": "vendor-catalog/1", "tools": [
-        {"repository": "me/lib", "commit": A},
-        {"repository": "me/Tool-Kit", "commit": A, "source": "tool_kit.py"},
-        {"repository": "me/odd", "commit": A, "source": "odd.py"},
-    ]},
-    "vendor-consumers.json": {"schema": "vendor-consumers/1", "consumers": [
-        {"repository": "me/odd", "entries": [{"repository": "me/Tool-Kit", "source": "scripts/x.py"}]},
-    ]},
-    "child-heads.json": {"schema": "child-heads/1", "heads": {"me/Tool-Kit": {"sha": A}, "me/lib": {"sha": B}}},
+    "schema": "vendor-parent-observation/1",
+    "repository": "me/me", "ref": "main", "commit": P, "errors": {},
+    "catalog": [
+        {"repository": "me/lib", "source": "lib.py", "explicit": False},
+        {"repository": "me/Tool-Kit", "source": "tool_kit.py", "explicit": True},
+        {"repository": "me/odd", "source": "odd.py", "explicit": True},
+    ],
+    "consumed": [["me/Tool-Kit", "scripts/x.py", "parent-registry"]],
+    "heads": ["me/Tool-Kit", "me/lib"],
 }
-
 
 HEADS = {"me/me": P, "me/Tool-Kit": A, "me/lib": B, "me/odd": C}
 
@@ -2224,25 +2223,20 @@ def fake_request(method, path, **kwargs):
     raise g.Error("not_found_or_inaccessible")
 
 
-def make_raw(parent=None, fail=()):
-    parent = PARENT if parent is None else parent
-
+def make_raw(fail=()):
     def raw(repository, path, ref, **kwargs):
         if path in fail:
             raise g.Error("server_error")
-        if repository == "me/me" and path in parent:
-            value = parent[path]
-            return value if isinstance(value, bytes) else json.dumps(value).encode()
         if path in FILES.get(repository, {}):
             return FILES[repository][path]
         raise g.Error("not_found_or_inaccessible")
     return raw
 
 
-def run_repo_name_files(raw=None, **kwargs):
+def run_repo_name_files(raw=None, parent_observation=PARENT, **kwargs):
     with patch.object(g, "pages", return_value=REPOS), patch.object(g, "request", fake_request), \
             patch.object(g, "public_github_raw_bytes", raw or make_raw()):
-        return g.repo_name_files("me", **kwargs)
+        return g.repo_name_files("me", parent_observation=parent_observation, **kwargs)
 
 
 def rows(out):
@@ -2290,7 +2284,7 @@ def test_full_scan_flags_and_hits():
     assert tool["flags"] == ["unregistered_source", "consumed_uncatalogued", "needs_bundle"]
     assert tool["details"]["unregistered_source"] == ["Tool-Kit.sh"]
     assert tool["details"]["consumed_uncatalogued"] == [
-        {"source": "scripts/x.py", "consumed_by": ["vendor-consumers.json"]}]
+        {"source": "scripts/x.py", "consumed_by": ["parent-registry"]}]
     assert tool["vendor_locks"] == ["sub/vendor.lock.json"]
     lib = r["lib"]
     assert [h["path"] for h in lib["found"]] == ["lib.js", "src/lib/lib.py"]
@@ -2358,46 +2352,53 @@ def test_blob_mismatch_is_not_classified_and_marks_incomplete():
     assert out["complete"] is False
 
 
-@pytest.mark.parametrize("name,value", [
-    ("vendor-catalog.json", {"tools": "x"}),
-    ("vendor-catalog.json", b"\xff"),
-    ("vendor-catalog.json", {"tools": [{"repository": "me/lib", "source": None}]}),
-    ("vendor-consumers.json", {"consumers": "x"}),
-    ("vendor-consumers.json", {"consumers": [{"entries": [{"repository": 1}]}]}),
-    ("vendor-consumers.json", {"consumers": [{"entries": None}]}),
-    ("child-heads.json", {"heads": []}),
+@pytest.mark.parametrize("field,value", [
+    ("schema", "wrong"), ("commit", "main"), ("repository", "nope"),
+    ("ref", ""), ("errors", []), ("catalog", "bad"),
+    ("catalog", [{"repository": "me/lib", "source": None, "explicit": True}]),
+    ("consumed", [["me/lib", "lib.py"]]), ("heads", {}),
+    ("heads", None),
 ])
-def test_parent_errors_are_recorded(name, value):
-    parent = dict(PARENT, **{name: value})
-    out = run_repo_name_files(raw=make_raw(parent=parent), repos=["lib", "odd"])
-    assert out["parent"]["errors"] == {name: "invalid_json"} and out["complete"] is False
-    r = rows(out)
-    if name == "vendor-catalog.json":
-        assert r["lib"]["found"][0]["catalogued"] is None
-        assert "unregistered_source" not in r["lib"]["flags"]
-    if name == "child-heads.json":
-        assert "fleet_missing" not in r["odd"]["flags"]
+def test_invalid_parent_observation_rejected_before_fetch(field, value):
+    parent = dict(PARENT, **{field: value})
+    with patch.object(g, "pages") as pages, pytest.raises(ValueError):
+        g.repo_name_files("me", parent_observation=parent)
+    pages.assert_not_called()
 
 
-def test_parent_fetch_failure_and_validation():
-    out = run_repo_name_files(raw=make_raw(fail=("child-heads.json",)), repos=["odd"])
-    assert out["parent"]["errors"] == {"child-heads.json": "server_error"}
+@pytest.mark.parametrize("field", ["catalog", "heads"])
+def test_incomplete_parent_observation_is_not_success(field):
+    parent = dict(PARENT, **{field: None}, errors={field: "unavailable"})
+    out = run_repo_name_files(parent_observation=parent, repos=["lib"])
+    assert out["parent"]["errors"] == {field: "unavailable"}
+    assert out["complete"] is False
+    if field == "catalog":
+        assert rows(out)["lib"]["found"][0]["catalogued"] is None
+        assert "unregistered_source" not in rows(out)["lib"]["flags"]
+
+
+def test_no_parent_observation_does_not_fetch_parent_registry():
+    with patch.object(g, "pages", return_value=REPOS), patch.object(g, "request", fake_request), \
+            patch.object(g, "public_github_raw_bytes", side_effect=AssertionError("unexpected raw read")):
+        out = g.repo_name_files("me", ["lib"], fetch_raw=False)
+    assert out["parent"] is None and out["complete"] is True
+    assert all(h["catalogued"] is None for h in rows(out)["lib"]["found"])
+    assert not rows(out)["lib"]["flags"]
     with pytest.raises(ValueError):
         g.repo_name_files("bad owner!")
-    with pytest.raises(ValueError):
-        g.repo_name_files("me", parent_ref="")
-    with pytest.raises(ValueError):
-        g.repo_name_files("me", parent="nope")
 
 
-def test_cli_exit_codes(capsys):
+def test_cli_exit_codes(capsys, tmp_path):
+    observation = tmp_path / "parent.json"
+    observation.write_text(json.dumps(PARENT), encoding="utf-8")
     with patch.object(g, "pages", return_value=REPOS), patch.object(g, "request", fake_request), \
             patch.object(g, "public_github_raw_bytes", make_raw()):
         assert g.main(["repo-name-files", "me", "--repos", "lib", "--no-raw"]) == 0
         out = json.loads(capsys.readouterr().out)
-        assert out["count"] == 1 and out["parent"]["repository"] == "me/me"
-        assert g.main(["repo-name-files", "me", "--parent", "me/me", "--parent-ref", "main"]) == 1
-        assert json.loads(capsys.readouterr().out)["complete"] is False
+        assert out["count"] == 1 and out["parent"] is None
+        assert g.main(["repo-name-files", "me", "--parent-observation", str(observation)]) == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["complete"] is False and out["parent"]["repository"] == "me/me"
 
 
 # ──── owner_repositories ──────────────────────────────────────────
