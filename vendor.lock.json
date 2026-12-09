@@ -45,6 +45,15 @@
       "destination": "vendor/cli_args-LICENSE",
       "blob_sha": "4ec4989b801bf1a3df6184d21f79e6e7ed5931f6",
       "sha256": "15f66204c4a6a1ce0c94f0ed4319ff9400f872e85fd32c95f21695c2f231af59"
+    },
+    {
+      "repository": "myon-bioinformatics/myon-bioinformatics",
+      "ref": "main",
+      "commit": "e2332c1d055029356ea73372409f0724ab52cf14",
+      "source": "templates/AGENTS.md",
+      "destination": "AGENTS.md",
+      "blob_sha": "d82e6084c36c0c84bc81aae929563dd8dce39b80",
+      "sha256": "538b991a9dfdc409d37ce23b7e34ef352fa36ef5786cf870e7e505b3cf46b897"
     }
   ]
 }
