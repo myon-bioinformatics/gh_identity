@@ -7132,7 +7132,7 @@ def _rnf_json(repository, path, commit, timeout):
 
 
 def _rnf_pairs(document, key):
-    """(repository casefold, source) pairs from a vendor-lock/1 `files` or registry `entries` list."""
+    """(repository casefold, source) pairs from a vendor-lock file list."""
     rows = document.get(key) if isinstance(document, dict) else None
     if not isinstance(rows, list):
         raise Error("invalid_json")
@@ -7468,6 +7468,7 @@ def _main(argv=None):
     if ns.output_dir:write_sync_provenance(o,ns.output_dir)
   elif ns.cmd=="repo-name-files":
    observation = None if ns.parent_observation is None else json.loads(sys.stdin.read() if ns.parent_observation == "-" else Path(ns.parent_observation).read_text(encoding="utf-8"))
+   if ns.parent_observation is not None and observation is None:raise ValueError("missing parent observation")
    o=repo_name_files(ns.owner,[x.strip() for x in ns.repos.split(",") if x.strip()] if ns.repos else None,parent_observation=observation,include_forks=ns.include_forks,fetch_raw=not ns.no_raw,transport=transport)
   elif ns.cmd=="split-preflight":o=split_preflight(ns.root,ns.prefix,ns.revision,timeout=ns.timeout)
   elif ns.cmd=="repo-identity":
