@@ -7132,7 +7132,7 @@ def _rnf_json(repository, path, commit, timeout):
 
 
 def _rnf_pairs(document, key):
-    """(repository casefold, source) pairs from a vendor-lock/1 `files` or registry `entries` list."""
+    """(repository casefold, source) pairs from a vendor-lock file list."""
     rows = document.get(key) if isinstance(document, dict) else None
     if not isinstance(rows, list):
         raise Error("invalid_json")
@@ -7144,58 +7144,61 @@ def _rnf_pairs(document, key):
     return out
 
 
-def _rnf_parent(parent, parent_ref, timeout, transport):
-    """Parent catalog/registry/child-heads at one resolved commit; errors are recorded, not raised."""
-    commit = resolve_ref(parent, parent_ref, transport=transport, timeout=timeout)["sha"]
-    state = {"repository": parent, "ref": parent_ref, "commit": commit, "errors": {},
-             "catalog": None, "consumed": set(), "heads": None}
-    try:
-        doc = _rnf_json(parent, "vendor-catalog.json", commit, timeout)
-        tools = doc.get("tools") if isinstance(doc, dict) else None
-        if not isinstance(tools, list) or not all(
-                isinstance(t, dict) and isinstance(t.get("repository"), str)
-                and ("source" not in t or isinstance(t["source"], str)) for t in tools):
-            raise Error("invalid_json")
-        state["catalog"] = [{"repository": t["repository"].casefold(),
-                             "source": t.get("source", t["repository"].split("/")[-1] + ".py"),
-                             "explicit": "source" in t} for t in tools]
-    except Error as exc:
-        state["errors"]["vendor-catalog.json"] = exc.code
-    try:
-        doc = _rnf_json(parent, "vendor-consumers.json", commit, timeout)
-        consumers = doc.get("consumers") if isinstance(doc, dict) else None
-        if not isinstance(consumers, list):
-            raise Error("invalid_json")
-        for consumer in consumers:
-            state["consumed"].update((r, s, "vendor-consumers.json") for r, s in _rnf_pairs(consumer, "entries"))
-    except Error as exc:
-        state["errors"]["vendor-consumers.json"] = exc.code
-    try:
-        doc = _rnf_json(parent, "child-heads.json", commit, timeout)
-        if not isinstance(doc, dict) or not isinstance(doc.get("heads"), dict):
-            raise Error("invalid_json")
-        state["heads"] = {name.casefold() for name in doc["heads"]}
-    except Error as exc:
-        state["errors"]["child-heads.json"] = exc.code
-    return state
+def _rnf_observation(observation):
+    """Consume parent-owned facts, not the parent's storage schema or executable code."""
+    if observation is None:
+        return {"repository": None, "ref": None, "commit": None, "errors": {},
+                "catalog": None, "consumed": set(), "heads": None}
+    fields = {"schema", "repository", "ref", "commit", "errors", "catalog", "consumed", "heads"}
+    if (not isinstance(observation, dict) or set(observation) != fields
+            or observation["schema"] != "vendor-parent-observation/1"):
+        raise ValueError("invalid parent observation schema")
+    parent = repo(observation["repository"])
+    ref, commit = observation["ref"], observation["commit"]
+    if (not isinstance(ref, str) or not ref or not isinstance(commit, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+        raise ValueError("invalid parent observation revision")
+    errors = observation["errors"]
+    if not isinstance(errors, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                               for k, v in errors.items()):
+        raise ValueError("invalid parent observation errors")
+    catalog = observation["catalog"]
+    if catalog is not None and (not isinstance(catalog, list) or not all(
+            isinstance(t, dict) and set(t) == {"repository", "source", "explicit"}
+            and isinstance(t["repository"], str) and isinstance(t["source"], str)
+            and type(t["explicit"]) is bool for t in catalog)):
+        raise ValueError("invalid parent catalog observation")
+    consumed = observation["consumed"]
+    if not isinstance(consumed, list) or not all(
+            isinstance(row, list) and len(row) == 3
+            and all(isinstance(value, str) and value for value in row) for row in consumed):
+        raise ValueError("invalid parent consumption observation")
+    heads = observation["heads"]
+    if heads is not None and (not isinstance(heads, list)
+                               or not all(isinstance(name, str) and name for name in heads)):
+        raise ValueError("invalid parent heads observation")
+    if not errors and (catalog is None or heads is None):
+        raise ValueError("incomplete parent observation")
+    return {"repository": parent, "ref": ref, "commit": commit, "errors": dict(errors),
+            "catalog": None if catalog is None else [
+                dict(t, repository=repo(t["repository"]).casefold()) for t in catalog],
+            "consumed": {(repo(r).casefold(), s, where) for r, s, where in consumed},
+            "heads": None if heads is None else {repo(name).casefold() for name in heads}}
 
 
-def repo_name_files(owner, repos=None, *, parent=None, parent_ref="main", include_forks=False, fetch_raw=True,
+def repo_name_files(owner, repos=None, *, parent_observation=None, include_forks=False, fetch_raw=True,
                     transport="auto", timeout=30):
-    """Find files named after each public, non-archived (non-fork) repository and cross-check the parent.
+    """Find files named after public repositories; optionally compare supplied parent facts.
 
     Read-only: search, existence checks and fetches only (no bundling, no writes).
     Each candidate (see repo_name_candidates) is checked in the default-branch tree;
     a hit reports its raw.githubusercontent.com URL, fetch status and blob SHA, and
     Python hits get a static import classification. Consumption comes from every
-    vendor.lock.json in every scanned tree (nested ones included) plus the parent's
-    vendor-consumers.json."""
+    vendor.lock.json in every scanned tree (nested ones included), plus supplied
+    parent observations. No parent data is fetched or executed by this scan."""
     _owner(owner)
-    parent = repo(parent if parent is not None else owner + "/" + owner)
-    if not isinstance(parent_ref, str) or not parent_ref:
-        raise ValueError("parent_ref is required")
+    state = _rnf_observation(parent_observation)
     targets, redacted = _public_targets(owner, repos, include_forks=include_forks, transport=transport, timeout=timeout)
-    state = _rnf_parent(parent, parent_ref, timeout, transport)
     consumed = set(state["consumed"])
     lock_errors = []
     raw_errors = []
@@ -7285,7 +7288,7 @@ def repo_name_files(owner, repos=None, *, parent=None, parent_ref="main", includ
                 for source, where in used:
                     sources.setdefault(source, []).append(where)
                 details["consumed_uncatalogued"] = [{"source": s, "consumed_by": w} for s, w in sources.items()]
-        if state["heads"] is not None and key != parent.casefold() and key not in state["heads"]:
+        if state["heads"] is not None and key != state["repository"].casefold() and key not in state["heads"]:
             details["fleet_missing"] = True
         bundles = [h["path"] for h in row["found"] if h["needs_bundle"]]
         if bundles:
@@ -7295,7 +7298,7 @@ def repo_name_files(owner, repos=None, *, parent=None, parent_ref="main", includ
     complete = not errors and not lock_errors and not raw_errors and not state["errors"] and not redacted \
         and not any(r.get("truncated") for r in scanned)
     summary = {flag: [r["name"] for r in scanned if flag in r["flags"]] for flag in REPO_NAME_FLAGS}
-    parent_out = {k: state[k] for k in ("repository", "ref", "commit", "errors")}
+    parent_out = None if parent_observation is None else {k: state[k] for k in ("repository", "ref", "commit", "errors")}
     return {"schema": "gh-identity-repo-name-files/1", "write": False, "owner": owner, "parent": parent_out,
             "extensions": list(REPO_NAME_EXTENSIONS), "repositories": scanned, "count": len(scanned),
             "redacted": redacted, "lock_errors": lock_errors, "raw_errors": raw_errors, "flags": summary, "complete": complete,
@@ -7354,7 +7357,7 @@ def _cli_parser():
  x=s.add_parser("subtree-split",help="read-only git subtree split --prefix: print the split commit SHA (no refs changed)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--prefix",required=True,help="subtree directory in this repository");x.add_argument("--revision",default="HEAD",help="monorepo revision (default: %(default)s)");x.add_argument("--timeout",type=float,default=600,help="seconds allowed for git (default: %(default)s)")
  x=s.add_parser("subtree-sync-status",help="compare subtree split of a monorepo with a split-out checkout (local, read-only)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--prefix",required=True,help="subtree directory in this repository");x.add_argument("--revision",default="HEAD",help="monorepo revision (default: %(default)s)");x.add_argument("--other-root",required=True,help="split-out checkout to compare with");x.add_argument("--other-ref",default="HEAD",help="revision in --other-root (default: %(default)s)");x.add_argument("--other-only-path",action="append",default=[],metavar="GLOB",help="path glob allowed only in --other-root (repeatable)");x.add_argument("--mainline",help="also check the source is on this ref's first-parent history");x.add_argument("--timeout",type=float,default=600,help="seconds allowed for git (default: %(default)s)")
  x=s.add_parser("sync-provenance",help="record or verify which monorepo SHA a subtree sync came from (read-only)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--prefix",help="subtree directory in this repository (required unless --verify)");x.add_argument("--revision",default="HEAD",help="monorepo revision (default: %(default)s)");x.add_argument("--other-root",help="split-out checkout (required unless --verify)");x.add_argument("--other-ref",default="HEAD",help="revision in --other-root (default: %(default)s)");x.add_argument("--other-only-path",action="append",default=[],metavar="GLOB",help="path glob allowed only in --other-root (repeatable)");x.add_argument("--direction",choices=("push","pull"),help="push: prefix to the split repository; pull: the reverse");x.add_argument("--squash",action="store_true",help="the recorded sync used --squash");x.add_argument("--generated-at",help="timestamp to record (default: now, UTC)");x.add_argument("--output-dir",help="also write the record as JSON into this directory");x.add_argument("--verify",metavar="COMMIT",help="check Subtree-Split trailers of COMMIT in --root");x.add_argument("--monorepo-root",help="with --verify: recompute the split there");x.add_argument("--timeout",type=float,default=600,help="seconds allowed for git (default: %(default)s)")
- x=s.add_parser("repo-name-files",help="read-only: files named after each public repository, with raw URL, blob SHA, imports and parent catalog flags");x.add_argument("owner",help="GitHub user or organization");x.add_argument("--repos",help="comma-separated names (default: all public, non-archived, non-fork)");x.add_argument("--parent",help="parent OWNER/REPO (default OWNER/OWNER)");x.add_argument("--parent-ref",default="main",help="parent ref to cross-check (default: %(default)s)");x.add_argument("--include-forks",action="store_true",help="include forked repositories");x.add_argument("--no-raw",action="store_true",help="skip raw.githubusercontent.com fetches")
+ x=s.add_parser("repo-name-files",help="read-only: files named after each public repository, with raw URL, blob SHA, imports and parent catalog flags");x.add_argument("owner",help="GitHub user or organization");x.add_argument("--repos",help="comma-separated names (default: all public, non-archived, non-fork)");x.add_argument("--parent-observation",help="parent-owned observation JSON file, or - for stdin");x.add_argument("--include-forks",action="store_true",help="include forked repositories");x.add_argument("--no-raw",action="store_true",help="skip raw.githubusercontent.com fetches")
  x=s.add_parser("split-preflight",help="read-only checklist before splitting a directory into its own repository");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--prefix",required=True,help="subtree directory in this repository");x.add_argument("--revision",default="HEAD",help="monorepo revision (default: %(default)s)");x.add_argument("--timeout",type=float,default=600,help="seconds allowed for git (default: %(default)s)")
  x=s.add_parser("pin-audit",help="audit commit pins (workflows, vendor locks, parent-pr.ref.json; optional markdown) with plain git (read-only, no token)");x.add_argument("--root",default=".",help="local clone (default: .)");x.add_argument("--json",action="append",dest="json_globs",metavar="GLOB",help="JSON glob to scan for pins (repeatable; default: the built-in globs)");x.add_argument("--only",action="append",metavar="OWNER",help="audit pins to repositories of this owner only (repeatable)");x.add_argument("--repo",action="append",default=None,metavar="OWNER/REPO",help="only pins of these repositories (repeatable; blank is unset)");x.add_argument("--require-merge-commit",action="store_true",help="first-parent pin must be a merge; unknown parent count is unknown_parents");x.add_argument("--include-markdown",action="store_true",help="also read README.md and docs/**/*.md for SHAs tied to OWNER/REPO");x.add_argument("--remote-base",default="https://github.com/",help="URL prefix that OWNER/REPO is appended to for git (default: %(default)s)");x.add_argument("--git-timeout",type=float,default=300,help="seconds allowed for git (default: %(default)s)");x.add_argument("--text",action="store_true",help="one line per pinned commit")
  x=s.add_parser("repo-identity",help="public repository id, visibility, default branch, head SHA (read-only)");x.add_argument("repository",help="OWNER/REPO");x.add_argument("--expected-id",type=positive);x.add_argument("--expected-branch");x.add_argument("--head-only",action="store_true",help="emit only the strictly verified branch SHA");x.add_argument("--github-output",help="append KEY=HEAD to a GitHub Actions output file");x.add_argument("--github-output-key",default="sha",help="output key name for --github-output (default: %(default)s)")
@@ -7463,7 +7466,10 @@ def _main(argv=None):
     if not ns.prefix or not ns.other_root:raise ValueError("--prefix and --other-root required")
     o=sync_provenance(ns.root,ns.prefix,ns.other_root,revision=ns.revision,other_ref=ns.other_ref,direction=ns.direction,squash=ns.squash,generated_at=ns.generated_at,other_only_paths=ns.other_only_path,timeout=ns.timeout)
     if ns.output_dir:write_sync_provenance(o,ns.output_dir)
-  elif ns.cmd=="repo-name-files":o=repo_name_files(ns.owner,[x.strip() for x in ns.repos.split(",") if x.strip()] if ns.repos else None,parent=ns.parent,parent_ref=ns.parent_ref,include_forks=ns.include_forks,fetch_raw=not ns.no_raw,transport=transport)
+  elif ns.cmd=="repo-name-files":
+   observation = None if ns.parent_observation is None else json.loads(sys.stdin.read() if ns.parent_observation == "-" else Path(ns.parent_observation).read_text(encoding="utf-8"))
+   if ns.parent_observation is not None and observation is None:raise ValueError("missing parent observation")
+   o=repo_name_files(ns.owner,[x.strip() for x in ns.repos.split(",") if x.strip()] if ns.repos else None,parent_observation=observation,include_forks=ns.include_forks,fetch_raw=not ns.no_raw,transport=transport)
   elif ns.cmd=="split-preflight":o=split_preflight(ns.root,ns.prefix,ns.revision,timeout=ns.timeout)
   elif ns.cmd=="repo-identity":
    if ns.head_only and (ns.expected_id is None or ns.expected_branch is None):raise ValueError("head-only requires expected id and branch")

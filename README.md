@@ -968,7 +968,7 @@ the cross-repository duplicate-file scan belong to the parent repository
 ## Files named after each repository (`repo-name-files`)
 
 ```bash
-python gh_identity.py repo-name-files OWNER [--repos a,b] [--parent OWNER/REPO] [--parent-ref main] \
+python gh_identity.py repo-name-files OWNER [--repos a,b] [--parent-observation FILE] \
   [--include-forks] [--no-raw]
 ```
 
@@ -985,9 +985,15 @@ exactly what was checked after the branch moves. Python hits get a static `ast` 
 `sys.stdlib_module_names`, `local` when the module exists next to the file, at
 the top level or under `src/`, otherwise `external`).
 
-The parent (`--parent`, default `OWNER/OWNER`) is read at one resolved commit:
-`vendor-catalog.json` (an entry without `source` means `<repo>.py`),
-`vendor-consumers.json` and `child-heads.json`. Consumption also comes from every
+Parent-specific policy is supplied as a `vendor-parent-observation/1` JSON document
+(`--parent-observation FILE`, or `-` for stdin). The document identifies one exact
+commit and supplies `catalog` rows (`repository`, `source`, `explicit`),
+`consumed` triples (`repository`, `source`, evidence label), `heads` (repository
+names), and `errors`, along with `schema`, `repository`, `ref`, and `commit`.
+No parent registry is fetched, parsed, or remotely executed by gh_identity.
+The parent owns its serialization, validation, and production of this observation.
+Without an observation, `parent` and `catalogued` are null and parent-specific
+flags are not asserted. Consumption also comes from every
 `vendor.lock.json` in every scanned tree, nested ones included; files with the
 same name but another schema are listed in `other_lock_schemas`. Flags per
 repository:
@@ -1001,7 +1007,8 @@ repository:
   `needs_bundle: null`, not `false`)
 
 With `--repos`, consumption is only collected from the listed repositories. The
-exit code is 0 only when every tree, lock and parent file was read, every raw fetch
+exit code is 0 only when every tree and lock was read, any supplied parent observation
+has no reported errors, every raw fetch
 that was attempted succeeded and matched its blob (failures are listed in
 `raw_errors`), and nothing was truncated or redacted. `--no-raw` skips the
 fetches, so it does not affect the exit code.
