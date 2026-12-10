@@ -704,6 +704,19 @@ CLI examples: `python gh_identity.py git-status --root PATH`,
 Each command has `--output-bytes`; record/path/count bounds remain available on
 Python APIs. These local bounds are independent of GitHub pagination budgets.
 
+For retirement audits, `git-grep TOKEN --revision COMMIT` reads the immutable
+Git tree instead of the worktree, verifies each distinct raw blob once and
+reports content matches, path matches, commit/tree identities and unobserved
+entries separately. `git-grep TOKEN --repository OWNER/REPO [OWNER/REPO ...]
+--revision main --output-bytes 8388608` fetches each observed SHA into a
+temporary bare repository and emits one JSONL record per repository. No
+checkout or source execution. A nonempty complete inventory is required
+for an absence claim; binary blobs and symlink targets as stored in Git
+are included, gitlinks/LFS payloads remain unobserved, archive payloads
+are not decompressed. `--blob-bytes` bounds each buffered batch and
+`--git-timeout` bounds each repository. A complete record with matches is
+not a pass for a retirement policy; classify the matched paths separately.
+
 The observations never fetch, stage, checkout, reset, commit or push. Git optional
 locks and optional helpers are disabled; byte truncation is explicit. The checkout
 configuration is trusted input, not an isolation boundary for hostile repositories.

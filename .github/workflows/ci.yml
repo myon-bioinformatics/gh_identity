@@ -121,6 +121,52 @@ jobs:
           RUN_ALL: ${{ needs.changes.outputs.run_all }}
           SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
         run: python -S -m scripts.ci_checks run-tests --junitxml reports/junit.xml
+      # One-time owner-requested audit. Remove these two steps before merge;
+      # the searched token must not be introduced into main by this audit.
+      - name: Observe all 30 development main trees
+        timeout-minutes: 18
+        run: >-
+          python -S gh_identity.py git-grep detection_metrics --revision main
+          --output-bytes 8388608 --git-timeout 90 --repository
+          myon-bioinformatics/SciSeqInfSuites
+          myon-bioinformatics/myon-bioinformatics.github.io
+          myon-bioinformatics/myon-bioinformatics
+          myon-bioinformatics/nvd_nist_known_vulns
+          myon-bioinformatics/Ironmate
+          myon-bioinformatics/MAKIMONO
+          myon-bioinformatics/markdown
+          myon-bioinformatics/ascii_artist
+          myon-bioinformatics/PySaiyanWeBoo
+          myon-bioinformatics/BrowserTestKit
+          myon-bioinformatics/xprobe
+          myon-bioinformatics/yourself
+          myon-bioinformatics/cli_args
+          myon-bioinformatics/Aoi
+          myon-bioinformatics/gh_identity
+          myon-bioinformatics/Err-o-RoadRunner
+          myon-bioinformatics/BlueProbe
+          myon-bioinformatics/PythDRagoras
+          myon-bioinformatics/QueRyu
+          myon-bioinformatics/SakAnalytics
+          myon-bioinformatics/NagoyAction
+          myon-bioinformatics/DRAgoWing
+          myon-bioinformatics/TalkCompress
+          myon-bioinformatics/OneLaunchNumerousModules
+          myon-bioinformatics/FluidFullSpeedSimulation
+          myon-bioinformatics/OnTautoLogy
+          myon-bioinformatics/TaxOntOy
+          myon-bioinformatics/TopOntoLogy
+          myon-bioinformatics/ONTO
+          myon-bioinformatics/CaChereCyCle
+          > reports/retirement-audit.jsonl
+      - name: Preserve retirement audit observations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: retirement-audit
+          path: reports/retirement-audit.jsonl
+          if-no-files-found: error
+          retention-days: 14
       - name: Preserve JUnit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
