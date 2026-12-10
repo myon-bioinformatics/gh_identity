@@ -498,6 +498,88 @@ def test_log_show_blame_and_grep(repo):
     assert g.git_grep(repo, "absent")["paths"] == []
 
 
+def test_committed_grep_covers_raw_blobs_and_paths_without_worktree(repo, monkeypatch):
+    needle = "retired_name"
+    (repo / "binary").write_bytes(b"prefix\0" + needle.encode())
+    (repo / "same").write_bytes((repo / "binary").read_bytes())
+    (repo / (needle + ".txt")).write_text("not a content match", encoding="utf-8")
+    # Create the symlink Git blob directly, independent of OS symlink privileges.
+    oid = git(repo, "hash-object", "-w", "binary").strip()
+    git(repo, "add", ".")
+    git(repo, "update-index", "--add", "--cacheinfo", "120000," + oid + ",link")
+    git(repo, "commit", "-qm", "fixed evidence")
+    sha = git(repo, "rev-parse", "HEAD").strip()
+    (repo / "binary").write_bytes(b"changed")
+    (repo / "untracked").write_text(needle, encoding="utf-8")
+    calls = []
+    original = g._git_blobs
+
+    def counted(root, specs, **kwargs):
+        calls.extend(specs)
+        return original(root, specs, **kwargs)
+
+    monkeypatch.setattr(g, "_git_blobs", counted)
+    result = g.git_grep(repo, needle, revision=sha)
+    assert result["complete"] and result["commit_sha"] == sha
+    assert result["root_tree_sha"] == git(repo, "rev-parse", sha + "^{tree}").strip()
+    assert result["paths"] == ["binary", "link", "same"]
+    assert result["path_matches"] == [needle + ".txt"]
+    assert result["checked_paths"] == result["tracked_entries"] == 6
+    assert result["checked_blobs"] == result["unique_blobs"] == len(set(calls)) == len(calls) == 4
+    assert result["unobserved"] == []
+    assert (repo / "binary").read_bytes() == b"changed"
+
+
+def test_committed_grep_limits_and_external_payload_are_not_clean(repo, capsys):
+    (repo / "large").write_bytes(b"x" * 1024)
+    (repo / "pointer").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1024\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "external and bounded")
+    sha = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "update-index", "--add", "--cacheinfo", "160000," + sha + ",submodule")
+    git(repo, "commit", "-qm", "gitlink")
+    result = g.git_grep(repo, "retired_name", revision="HEAD", max_blob_bytes=512)
+    assert not result["complete"] and result["paths"] == []
+    assert {row["reason"] for row in result["unobserved"]} == {"blob_limit", "lfs_payload", "gitlink"}
+    with pytest.raises(g.GitInspectionError, match="inventory is incomplete"):
+        g.git_grep(repo, "retired_name", revision="HEAD", max_bytes=1)
+    assert g.main(["git-grep", "retired_name", "--root", str(repo), "--revision", "HEAD"]) == 1
+    assert not json.loads(capsys.readouterr().out)["complete"]
+
+
+def test_committed_grep_remote_pins_before_fetch(repo, monkeypatch):
+    sha = git(repo, "rev-parse", "HEAD").strip()
+    original = g._git_run
+
+    def local_transport(root, args, **kwargs):
+        # Exercise real Git against the local fixture instead of the network.
+        args = [str(repo) if arg == "https://github.com/o/r.git" else arg for arg in args]
+        return original(root, args, **kwargs)
+
+    monkeypatch.setattr(g, "_git_run", local_transport)
+    result = g.remote_git_grep("o/r", "hello", revision=sha)
+    assert result["complete"] and result["repository"] == "o/r" and result["commit_sha"] == sha
+    assert result["paths"] == ["space 日本語.txt"]
+    missing = g.remote_git_grep("o/r", "hello", revision="missing-branch")
+    assert not missing["complete"] and "error" in missing and missing["commit_sha"] is None
+
+
+def test_committed_grep_cli_output_keeps_incomplete_receipts(tmp_path, monkeypatch, capsys):
+    rows = [{"repository": "o/first", "complete": True},
+            {"repository": "o/second", "complete": False, "error": "unobserved"}]
+    def observe(name, pattern, **kwargs):
+        assert pattern == "retired_name" and kwargs["revision"] == "main"
+        return next(row for row in rows if row["repository"] == name)
+    monkeypatch.setattr(g, "remote_git_grep", observe)
+    output = tmp_path / "audit.jsonl"
+    args = ["git-grep", "retired_name", "--repository", "o/first", "o/second"]
+    assert g.main(args + ["--output", str(output)]) == 1
+    assert [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()] == rows
+    assert capsys.readouterr().out == ""
+    assert g.main(args) == 1
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
+
+
 def test_paths_are_option_separated(repo):
     (repo / "--looks-like-option").write_text("x\n", encoding="utf-8")
     git(repo, "add", "--", "--looks-like-option")

@@ -26,6 +26,8 @@ jobs:
           candidate-versions: "3.12"
           case: >-
             {"script":"gh_identity.py","args":["repo-overview"]}
+      - name: Committed Git audit regression (Python 3.12)
+        run: uv run --locked --python 3.12 python -m pytest -q tests/test_git.py -k committed_grep
 
   changes:
     permissions:
