@@ -709,7 +709,8 @@ Git tree instead of the worktree, verifies each distinct raw blob once and
 reports content matches, path matches, commit/tree identities and unobserved
 entries separately. `git-grep TOKEN --repository OWNER/REPO [OWNER/REPO ...]
 --revision main --output-bytes 8388608` fetches each observed SHA into a
-temporary bare repository and emits one JSONL record per repository. No
+temporary bare repository and emits one JSONL record per repository. Use
+`--output PATH` with remote repositories for declarative CI artifact output. No
 checkout or source execution. A nonempty complete inventory is required
 for an absence claim; binary blobs and symlink targets as stored in Git
 are included, gitlinks/LFS payloads remain unobserved, archive payloads

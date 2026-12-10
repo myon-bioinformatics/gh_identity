@@ -3612,7 +3612,7 @@ def git_grep(root=".", pattern=None, *, revision=None, max_bytes=1_000_000,
         else:
             raise GitInspectionError("invalid committed object size")
 
-    matched, checked, external, batch, budget = set(), set(), set(), [], 0
+    matched, checked, batch, budget = set(), set(), [], 0
 
     def scan():
         data = _git_blobs(root, batch, max_bytes=max_blob_bytes, timeout=remaining())
@@ -3631,7 +3631,6 @@ def git_grep(root=".", pattern=None, *, revision=None, max_bytes=1_000_000,
             if needle in value:
                 matched.add(oid)
             if value.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
-                external.add(oid)
                 unknown.extend({"path": path, "reason": "lfs_payload"} for path in names)
 
     for oid, (length, names) in objects.items():
@@ -7490,6 +7489,7 @@ def _cli_parser():
    x.add_argument("pattern",help="fixed literal; prints matching tracked paths")
    x.add_argument("--revision",help="committed tree instead of the worktree (remote default: main)")
    x.add_argument("--repository",nargs="+",help="public GitHub repositories; one JSONL receipt per repository")
+   x.add_argument("--output",type=Path,help="write remote JSONL receipts to this file instead of stdout")
    x.add_argument("--blob-bytes",type=int,default=128*1024*1024,help="maximum buffered blob batch bytes")
    x.add_argument("--git-timeout",type=float,default=120,help="seconds per repository")
   if command=="git-ignore":x.add_argument("paths",nargs="+",help="paths whose ignore state is explained")
@@ -7592,12 +7592,14 @@ def _main(argv=None):
     names=[repo(name) for name in ns.repository]
     if len(names)!=len(set(names)):raise ValueError("duplicate repositories")
     complete=True
-    for name in names:
-     row=remote_git_grep(name,ns.pattern,revision=ns.revision or "main",max_bytes=ns.output_bytes,
-                        max_blob_bytes=ns.blob_bytes,timeout=ns.git_timeout)
-     print(json.dumps(row,ensure_ascii=True),flush=True)
-     complete=complete and row["complete"]
+    with (ns.output.open("w",encoding="utf-8",newline="\n") if ns.output else contextlib.nullcontext(sys.stdout)) as stream:
+     for name in names:
+      row=remote_git_grep(name,ns.pattern,revision=ns.revision or "main",max_bytes=ns.output_bytes,
+                         max_blob_bytes=ns.blob_bytes,timeout=ns.git_timeout)
+      print(json.dumps(row,ensure_ascii=True),file=stream,flush=True)
+      complete=complete and row["complete"]
     return 0 if complete else 1
+   if ns.output is not None:raise ValueError("--output requires --repository")
    o=git_grep(ns.root,ns.pattern,revision=ns.revision,max_bytes=ns.output_bytes,
               max_blob_bytes=ns.blob_bytes,timeout=ns.git_timeout)
   elif ns.cmd=="git-ignore":o=git_check_ignore(ns.root,ns.paths,max_bytes=ns.output_bytes)

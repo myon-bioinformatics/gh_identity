@@ -564,6 +564,22 @@ def test_committed_grep_remote_pins_before_fetch(repo, monkeypatch):
     assert not missing["complete"] and "error" in missing and missing["commit_sha"] is None
 
 
+def test_committed_grep_cli_output_keeps_incomplete_receipts(tmp_path, monkeypatch, capsys):
+    rows = [{"repository": "o/first", "complete": True},
+            {"repository": "o/second", "complete": False, "error": "unobserved"}]
+    def observe(name, pattern, **kwargs):
+        assert pattern == "retired_name" and kwargs["revision"] == "main"
+        return next(row for row in rows if row["repository"] == name)
+    monkeypatch.setattr(g, "remote_git_grep", observe)
+    output = tmp_path / "audit.jsonl"
+    args = ["git-grep", "retired_name", "--repository", "o/first", "o/second"]
+    assert g.main(args + ["--output", str(output)]) == 1
+    assert [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()] == rows
+    assert capsys.readouterr().out == ""
+    assert g.main(args) == 1
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
+
+
 def test_paths_are_option_separated(repo):
     (repo / "--looks-like-option").write_text("x\n", encoding="utf-8")
     git(repo, "add", "--", "--looks-like-option")
