@@ -25,6 +25,73 @@ from conftest import _git, _git_tester
 import gh_identity as g
 
 
+# ──── first-parent lag ───────────────────────────────────────────
+
+def test_first_parent_lag_validates_supplied_order_and_oid_width():
+    for width in (40, 64):
+        pin, mid, side, tip = (c * width for c in "abcd")
+        chain = [{"sha": tip, "parents": [mid, side]},
+                 {"sha": mid, "parents": [pin]}, {"sha": pin, "parents": []}]
+        assert g.first_parent_lag(chain, pin) == {
+            "commits": 2, "merges": 1, "pinned": pin, "tip": tip}
+        assert g.first_parent_lag(chain, tip)["commits"] == 0
+        with pytest.raises(ValueError, match="not on the first-parent chain"):
+            g.first_parent_lag(chain, side)
+        with pytest.raises(ValueError, match="noncontiguous"):
+            g.first_parent_lag([chain[0], chain[2]], pin)
+        with pytest.raises(ValueError, match="cyclic"):
+            g.first_parent_lag([chain[0], chain[1], {"sha": pin, "parents": [tip]}], pin)
+        with pytest.raises(ValueError, match="duplicate"):
+            g.first_parent_lag(chain + [chain[0]], pin)
+        with pytest.raises(ValueError, match="parents"):
+            g.first_parent_lag([{"sha": tip, "parents": ["invalid"]}], tip)
+
+
+def test_local_first_parent_lag_frozen_tip_and_bounded_listing(tmp_path):
+    import hashlib
+
+    repo = str(tmp_path)
+    _git_tester(tmp_path, "init", "-q", "-b", "main")
+    _git_tester(tmp_path, "commit", "-q", "--allow-empty", "-m", "pin")
+    pin = _git_tester(tmp_path, "rev-parse", "HEAD")
+    _git_tester(tmp_path, "branch", "side")
+    _git_tester(tmp_path, "commit", "-q", "--allow-empty", "-m", "main")
+    _git_tester(tmp_path, "switch", "-q", "side")
+    _git_tester(tmp_path, "commit", "-q", "--allow-empty", "-m", "side")
+    side = _git_tester(tmp_path, "rev-parse", "HEAD")
+    _git_tester(tmp_path, "switch", "-q", "main")
+    _git_tester(tmp_path, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    tip = _git_tester(tmp_path, "rev-parse", "HEAD")
+    raw = subprocess.check_output(["git", "-C", repo, "--no-replace-objects",
+                                   "rev-list", "--first-parent", "--parents", tip])
+    result, digest = g.load_first_parent(repo, "main", pin[:12])
+    assert result == {"commits": 2, "merges": 1, "pinned": pin, "tip": tip}
+    assert digest == hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError, match="not on the first-parent chain"):
+        g.load_first_parent(repo, "main", side)
+    with pytest.raises(g.GitInspectionError, match="output limit"):
+        g.load_first_parent(repo, "main", pin, max_bytes=1)
+    with pytest.raises(ValueError):
+        g.load_first_parent(repo, "--all", pin)
+    assert _git_tester(tmp_path, "rev-parse", "HEAD") == tip
+
+
+def test_first_parent_observation_never_counts_truncated_or_wrong_tip(monkeypatch, tmp_path):
+    pin, tip = "a"*40, "b"*40
+    calls = []
+    def fake(root, args, **kwargs):
+        calls.append((args, kwargs))
+        if "rev-parse" in args:
+            return ((tip if len(calls) == 1 else pin).encode() + b"\n", False, 0)
+        return (f"{tip} {pin}\n{pin}\n".encode(), True, 0)
+    monkeypatch.setattr(g, "_git_run", fake)
+    with pytest.raises(g.GitInspectionError, match="output limit"):
+        g.load_first_parent(str(tmp_path), "main", pin)
+    assert calls[-1][0][-1] == tip
+    assert all("--no-replace-objects" in args and "--no-lazy-fetch" in args
+               and "protocol.allow=never" in args and kw["timeout"] > 0 for args, kw in calls)
+
+
 # ──── git_work ────────────────────────────────────────────────────
 
 # git-work: a work branch from a PR head or remote branch, with its upstream config written directly.
