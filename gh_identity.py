@@ -3548,30 +3548,45 @@ def git_blame(root=".", path=None, *, revision="HEAD", start=None, end=None,
     return {"porcelain": _git_decode(raw), "truncated": truncated}
 
 
+def _git_grep_literals(pattern):
+    """Normalize one or more distinct nonempty fixed literals, before observation."""
+    values = (pattern,) if isinstance(pattern, str) else pattern
+    if (not isinstance(values, (list, tuple)) or not values
+            or any(not isinstance(value, str) or not value or "\x00" in value for value in values)):
+        raise ValueError("pattern must be a non-empty string or sequence of literals without NUL")
+    if len(set(values)) != len(values):
+        raise ValueError("duplicate grep literals")
+    return tuple(values)
+
+
 def git_grep(root=".", pattern=None, *, revision=None, max_bytes=1_000_000,
              max_blob_bytes=128 * 1024 * 1024, timeout=120):
-    """Observe a fixed literal in tracked files, or in a pinned committed tree.
+    """Observe one or more fixed literals in tracked files or a pinned committed tree.
 
+    Multiple literals are an OR query; each unique raw blob is read only once.
     Without revision, retain the worktree text search. A revision uses the raw
-    UTF-8 literal (including in binary and symlink blobs), no checkout or text
+    UTF-8 literals (including in binary and symlink blobs), no checkout or text
     filters. Path matches are separate from content matches. Each distinct
     blob is read and verified once; gitlinks and external LFS payloads are
     explicitly unobserved. No decompression of embedded archive formats.
     Limits, missing objects and empty inventories cannot establish absence.
     The caller decides which matched records are frozen evidence.
     """
-    if not isinstance(pattern, str) or not pattern or "\x00" in pattern:
-        raise ValueError("pattern must be a non-empty string without NUL")
+    literals = _git_grep_literals(pattern)
+    recorded = literals[0] if isinstance(pattern, str) else list(literals)
     if revision is None:
+        args = ["grep", "-z", "-l", "-I", "-F"]
+        for literal in literals:
+            args.extend(("-e", literal))
         raw, truncated, code = _git_run(
-            root, ["grep", "-z", "-l", "-I", "-F", "-e", pattern, "--"],
+            root, [*args, "--"],
             max_bytes=max_bytes, ok=(0, 1), timeout=timeout,
         )
         paths = [] if code == 1 else [
             _git_decode(item) for item in _git_complete_fields(raw, b"\0", truncated)]
         return {"paths": paths, "truncated": truncated}
 
-    needle = pattern.encode("utf-8")
+    needles = tuple(literal.encode("utf-8") for literal in literals)
     _git_positive(max_blob_bytes, "max_blob_bytes")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
@@ -3628,7 +3643,7 @@ def git_grep(root=".", pattern=None, *, revision=None, max_bytes=1_000_000,
             if len(value) != length or digest.hexdigest() != oid:
                 raise GitInspectionError("committed blob identity mismatch")
             checked.add(oid)
-            if needle in value:
+            if any(needle in value for needle in needles):
                 matched.add(oid)
             if value.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
                 unknown.extend({"path": path, "reason": "lfs_payload"} for path in names)
@@ -3647,11 +3662,11 @@ def git_grep(root=".", pattern=None, *, revision=None, max_bytes=1_000_000,
     if batch:
         scan()
     return {"schema": "ghi-committed-grep/1", "commit_sha": commit, "root_tree_sha": tree,
-            "pattern": pattern, "scope": "raw committed Git blobs and paths",
+            "pattern": recorded, "scope": "raw committed Git blobs and paths",
             "tracked_entries": len(files), "unique_blobs": len(objects),
             "checked_blobs": len(checked), "checked_paths": sum(oid in checked for _, _, oid in files),
             "paths": [path for path, _, oid in files if oid in matched],
-            "path_matches": [path for path, name, _ in files if needle in name],
+            "path_matches": [path for path, name, _ in files if any(needle in name for needle in needles)],
             "unobserved": unknown, "truncated": False,
             "complete": bool(files) and not unknown and checked == set(objects)}
 
@@ -3664,6 +3679,8 @@ def remote_git_grep(repository, pattern, *, revision="main", max_bytes=8 * 1024 
     """
     repository = repo(repository)
     revision = _git_ref(revision)
+    literals = _git_grep_literals(pattern)
+    pattern = literals[0] if isinstance(pattern, str) else list(literals)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
     deadline = time.monotonic() + timeout
@@ -7487,6 +7504,7 @@ def _cli_parser():
   if command=="git-show":x.add_argument("revision",nargs="?",default="HEAD",help="revision to show (default: %(default)s)");x.add_argument("--path",help="file path (required for git-blame; git-diff limits to it)")
   if command=="git-grep":
    x.add_argument("pattern",help="fixed literal; prints matching tracked paths")
+   x.add_argument("--also",action="append",default=[],help="additional fixed literal (OR; repeatable)")
    x.add_argument("--revision",help="committed tree instead of the worktree (remote default: main)")
    x.add_argument("--repository",nargs="+",help="public GitHub repositories; one JSONL receipt per repository")
    x.add_argument("--output",type=Path,help="write remote JSONL receipts to this file instead of stdout")
@@ -7588,19 +7606,21 @@ def _main(argv=None):
   elif ns.cmd=="git-show":o=git_show(ns.root,ns.revision,path=ns.path,max_bytes=ns.output_bytes)
   elif ns.cmd=="git-blame":o=git_blame(ns.root,path=ns.path,max_bytes=ns.output_bytes)
   elif ns.cmd=="git-grep":
+   pattern=[ns.pattern,*ns.also] if ns.also else ns.pattern
+   _git_grep_literals(pattern)
    if ns.repository:
     names=[repo(name) for name in ns.repository]
     if len(names)!=len(set(names)):raise ValueError("duplicate repositories")
     complete=True
     with (ns.output.open("w",encoding="utf-8",newline="\n") if ns.output else contextlib.nullcontext(sys.stdout)) as stream:
      for name in names:
-      row=remote_git_grep(name,ns.pattern,revision=ns.revision or "main",max_bytes=ns.output_bytes,
+      row=remote_git_grep(name,pattern,revision=ns.revision or "main",max_bytes=ns.output_bytes,
                          max_blob_bytes=ns.blob_bytes,timeout=ns.git_timeout)
       print(json.dumps(row,ensure_ascii=True),file=stream,flush=True)
       complete=complete and row["complete"]
     return 0 if complete else 1
    if ns.output is not None:raise ValueError("--output requires --repository")
-   o=git_grep(ns.root,ns.pattern,revision=ns.revision,max_bytes=ns.output_bytes,
+   o=git_grep(ns.root,pattern,revision=ns.revision,max_bytes=ns.output_bytes,
               max_blob_bytes=ns.blob_bytes,timeout=ns.git_timeout)
   elif ns.cmd=="git-ignore":o=git_check_ignore(ns.root,ns.paths,max_bytes=ns.output_bytes)
   elif ns.cmd=="git-switch":

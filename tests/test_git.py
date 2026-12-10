@@ -530,6 +530,40 @@ def test_committed_grep_covers_raw_blobs_and_paths_without_worktree(repo, monkey
     assert (repo / "binary").read_bytes() == b"changed"
 
 
+def test_committed_grep_multiple_literals_share_blob_observation(repo, monkeypatch, capsys):
+    patterns = ["old_name", "old-name"]
+    (repo / "one").write_bytes(b"\x00old_name")
+    (repo / "two").write_bytes(b"old-name")
+    (repo / "both").write_bytes(b"old_name old-name")
+    (repo / "old-name.txt").write_text("clean", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "literal variants")
+    calls = []
+    original = g._git_blobs
+
+    def counted(root, specs, **kwargs):
+        calls.extend(specs)
+        return original(root, specs, **kwargs)
+
+    monkeypatch.setattr(g, "_git_blobs", counted)
+    report = g.git_grep(repo, patterns, revision="HEAD")
+    assert report["complete"] and report["pattern"] == patterns
+    assert report["paths"] == ["both", "one", "two"]
+    assert report["path_matches"] == ["old-name.txt"]
+    assert report["checked_blobs"] == len(calls) == len(set(calls))
+    assert g.git_grep(repo, patterns)["paths"] == ["both", "two"]
+    calls.clear()
+    assert g.main(["git-grep", patterns[0], "--also", patterns[1],
+                   "--root", str(repo), "--revision", "HEAD"]) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    assert len(calls) == report["unique_blobs"]
+    calls.clear()
+    for bad in ([], ["a", "a"], ["a", ""], ["a", 1], {"a", "b"}, ["a", "b\x00"]):
+        with pytest.raises(ValueError):
+            g.git_grep(repo, bad, revision="HEAD")
+    assert not calls
+
+
 def test_committed_grep_limits_and_external_payload_are_not_clean(repo, capsys):
     (repo / "large").write_bytes(b"x" * 1024)
     (repo / "pointer").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1024\n", encoding="utf-8")
