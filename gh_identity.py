@@ -3414,6 +3414,104 @@ def git_diff(root=".", *, staged=False, base=None, head=None, path=None,
     return {"patch": _git_decode(raw), "truncated": truncated}
 
 
+def first_parent_lag(chain, pinned):
+    """Count commits and merges after a pin in a supplied first-parent chain.
+
+    The chain runs tip-to-oldest, with full lowercase commit and parent IDs
+    (SHA-1 or SHA-256, never mixed). Every consecutive row must be linked by
+    the preceding row's first parent. An absent pin is not a successful count;
+    a supplied prefix need not reach the repository root.
+    """
+    if not isinstance(chain, list) or not chain:
+        raise ValueError("the first-parent chain is empty")
+    if not _is_sha(pinned, oid=True):
+        raise ValueError("commit sha must be 40 lowercase hex characters or 64 for SHA-256")
+    seen, normalized = set(), []
+    for commit in chain:
+        if not isinstance(commit, dict):
+            raise ValueError("a commit must be an object")
+        sha = commit.get("sha")
+        if not _is_sha(sha, oid=True) or len(sha) != len(pinned):
+            raise ValueError("commit sha must match the 40 or 64 lowercase hex pin width")
+        if sha in seen:
+            raise ValueError(f"duplicate commit {sha}")
+        seen.add(sha)
+        parents = commit.get("parents")
+        if not isinstance(parents, list) or any(not _is_sha(parent, oid=True)
+                                                or len(parent) != len(pinned) for parent in parents):
+            raise ValueError("commit parents must be a list of shas")
+        normalized.append({"parents": list(parents), "sha": sha})
+    for current, following in zip(normalized, normalized[1:]):
+        if not current["parents"] or current["parents"][0] != following["sha"]:
+            raise ValueError("noncontiguous first-parent chain")
+    if normalized[-1]["parents"] and normalized[-1]["parents"][0] in seen:
+        raise ValueError("cyclic first-parent chain")
+    if pinned not in seen:
+        raise ValueError(f"{pinned} is not on the first-parent chain")
+    index = next(i for i, row in enumerate(normalized) if row["sha"] == pinned)
+    after = normalized[:index]
+    merges = 0
+    for commit in after:
+        if len(commit["parents"]) > 1:
+            merges += 1
+    return {"commits": len(after), "merges": merges, "pinned": pinned,
+            "tip": normalized[0]["sha"]}
+
+
+def load_first_parent(repo, ref, pinned, *, max_bytes=16 * 1024 * 1024, timeout=30):
+    """Read a local first-parent chain and return (lag, SHA-256 of listing).
+
+    Resolve the branch and pin once, then read the immutable branch SHA.
+    Reject truncated output, absent pins and noncontiguous histories; never
+    fetch missing objects or honor replacement refs. The supplied checkout
+    must be trusted. The byte digest identifies the observed rev-list output,
+    not a claim that missing history in a shallow checkout is unrelated.
+    """
+    if not isinstance(repo, str) or not repo:
+        raise ValueError("git repository path is required")
+    if not isinstance(ref, str) or not ref:
+        raise ValueError("branch ref is required")
+    if not isinstance(pinned, str) or not pinned:
+        raise ValueError("pinned sha is required")
+    _git_positive(max_bytes, "max_bytes")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be positive and finite")
+    path = Path(repo)
+    if not path.is_dir():
+        raise ValueError(f"not a git repository directory: {repo}")
+    deadline = time.monotonic() + timeout
+    prefix = ["--no-replace-objects", "--no-lazy-fetch", "-c", "protocol.allow=never"]
+
+    def observe(args, limit):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise GitInspectionError("first-parent observation timed out")
+        raw, truncated, _ = _git_run(path, prefix + args, max_bytes=limit, timeout=remaining)
+        if truncated:
+            raise GitInspectionError("first-parent observation exceeds output limit")
+        return raw
+
+    def resolve(value):
+        raw = observe(["rev-parse", "--verify", "--end-of-options",
+                       _git_ref(value) + "^{commit}"], 4096)
+        sha = raw.decode("ascii").strip()
+        if not _is_sha(sha, oid=True):
+            raise GitInspectionError("invalid resolved commit identity")
+        return sha
+
+    tip, resolved = resolve(ref), resolve(pinned)
+    listing = observe(["rev-list", "--first-parent", "--parents", "--end-of-options", tip], max_bytes)
+    chain = []
+    for line in listing.decode("ascii").splitlines():
+        parts = line.split()
+        if not parts:
+            raise GitInspectionError("invalid first-parent listing")
+        chain.append({"parents": parts[1:], "sha": parts[0]})
+    if not chain or chain[0]["sha"] != tip:
+        raise GitInspectionError("first-parent listing does not start at resolved tip")
+    return first_parent_lag(chain, resolved), hashlib.sha256(listing).hexdigest()
+
+
 def git_log(root=".", *, max_count=50, path=None, max_bytes=1_000_000):
     """Return bounded commit observations; not canonical repository metadata."""
     _git_positive(max_count, "max_count")

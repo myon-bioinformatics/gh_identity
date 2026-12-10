@@ -14,6 +14,10 @@ Single-file, stdlib-only Python interface for portable GitHub identity and opera
 - Guarded writes with dry-run/verification and mutation-uncertainty handling
 - Designed to absorb the proven GitHub-operation patterns currently spread across BrowserTestKit, Ironmate, Flutter, MAKIMONO and Aoi
 
+### Local first-parent history
+
+`first_parent_lag(chain, pinned)` validates a supplied contiguous tip-to-oldest first-parent chain and counts commits and merges after the pin (SHA-1 or SHA-256 IDs). `load_first_parent(repo, ref, pinned, max_bytes=..., timeout=...)` resolves the tip once, reads the local immutable commit using the bounded Git runner, and returns `(lag, sha256_of_listing)`. It disables replacement refs and lazy fetch; truncated or unverified history never becomes a count. No network, writes, or graph-specific interpretation. Transferred from OnTautoLogy.
+
 ## Architecture and visual identity
 
 GHI gives callers one explicit identity and operations interface. It prefers
