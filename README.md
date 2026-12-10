@@ -707,7 +707,10 @@ Python APIs. These local bounds are independent of GitHub pagination budgets.
 For retirement audits, `git-grep TOKEN --revision COMMIT` reads the immutable
 Git tree instead of the worktree, verifies each distinct raw blob once and
 reports content matches, path matches, commit/tree identities and unobserved
-entries separately. `git-grep TOKEN --repository OWNER/REPO [OWNER/REPO ...]
+entries separately. Supply `--also OTHER_TOKEN` for additional fixed literals
+(or a nonempty distinct sequence to the Python API). All literals are tested
+against the same blob observation; the receipt records the literal set and
+the union of matching paths. `git-grep TOKEN --repository OWNER/REPO [OWNER/REPO ...]
 --revision main --output-bytes 8388608` fetches each observed SHA into a
 temporary bare repository and emits one JSONL record per repository. Use
 `--output PATH` with remote repositories for declarative CI artifact output. No
