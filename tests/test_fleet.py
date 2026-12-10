@@ -221,7 +221,7 @@ def test_benchmark_parity_in_both_interpreter_modes(optimized, mismatch):
 def test_ci_executes_node_parity_instead_of_skipping():
     job = fleet.workflow_job(ROOT, "test")
     assert "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" in job
-    assert "node-version: '26'" in job
+    assert "node-version: '26.15.0'" in job
     assert "Require supported Node in parity CI" in job
 
 
