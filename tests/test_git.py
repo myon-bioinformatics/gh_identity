@@ -92,6 +92,83 @@ def test_first_parent_observation_never_counts_truncated_or_wrong_tip(monkeypatc
                and "protocol.allow=never" in args and kw["timeout"] > 0 for args, kw in calls)
 
 
+def test_first_parent_tree_match_uses_exact_first_parent_tree_and_frozen_tip(tmp_path):
+    root = tmp_path / "repo"
+    _git_tester(tmp_path, "init", "-q", "-b", "main", str(root))
+    path = root / "value.txt"
+    path.write_text("original", encoding="utf-8")
+    _git_tester(root, "add", "value.txt")
+    _git_tester(root, "commit", "-qm", "original")
+    original = _git_tester(root, "rev-parse", "HEAD")
+    original_tree = _git_tester(root, "rev-parse", "HEAD^{tree}")
+    _git_tester(root, "switch", "-qc", "side")
+    (root / "side.txt").write_text("side", encoding="utf-8")
+    _git_tester(root, "add", "side.txt")
+    _git_tester(root, "commit", "-qm", "side")
+    side_tree = _git_tester(root, "rev-parse", "HEAD^{tree}")
+    _git_tester(root, "switch", "-q", "main")
+    _git_tester(root, "commit", "--allow-empty", "-qm", "same tree, newer commit")
+    newer = _git_tester(root, "rev-parse", "HEAD")
+    path.write_text("changed", encoding="utf-8")
+    _git_tester(root, "add", "value.txt")
+    _git_tester(root, "commit", "-qm", "changed")
+    _git_tester(root, "merge", "--no-ff", "-qm", "merge", "side")
+    tip = _git_tester(root, "rev-parse", "HEAD")
+    tip_tree = _git_tester(root, "rev-parse", "HEAD^{tree}")
+    before = _git_tester(root, "status", "--porcelain")
+    assert g.first_parent_tree_match(root, "main", original_tree) == {
+        "tip": tip, "tree": original_tree, "match": newer}
+    assert g.first_parent_tree_match(root, tip, tip_tree)["match"] == tip
+    assert g.first_parent_tree_match(root, tip, side_tree)["match"] is None
+    assert g.first_parent_tree_match(root, original, original_tree)["match"] == original
+    assert _git_tester(root, "rev-parse", "HEAD") == tip
+    assert _git_tester(root, "status", "--porcelain") == before
+    bare = tmp_path / "bare.git"
+    _git_tester(tmp_path, "clone", "-q", "--bare", str(root), str(bare))
+    assert g.first_parent_tree_match(bare, "main", original_tree)["match"] == newer
+    _git_tester(bare, "config", "uploadpack.allowFilter", "true")
+    filtered = tmp_path / "filtered.git"
+    _git_tester(tmp_path, "clone", "-q", "--bare", "--filter=tree:0", bare.as_uri(), str(filtered))
+    assert g.first_parent_tree_match(filtered, "main", original_tree)["match"] == newer
+    shallow = tmp_path / "shallow"
+    _git_tester(tmp_path, "clone", "-q", "--depth=1", root.as_uri(), str(shallow))
+    with pytest.raises(g.GitInspectionError, match="complete history"):
+        g.first_parent_tree_match(shallow, "HEAD", original_tree)
+    with pytest.raises(g.GitInspectionError, match="output limit"):
+        g.first_parent_tree_match(root, "main", original_tree, max_bytes=1)
+    with pytest.raises(ValueError, match="tree sha"):
+        g.first_parent_tree_match(root, "main", "not-a-tree")
+    with pytest.raises(ValueError, match="widths differ"):
+        g.first_parent_tree_match(root, "main", "a" * 64)
+
+
+def test_first_parent_tree_match_rejects_incomplete_observations(monkeypatch, tmp_path):
+    tip, parent, tree = (c * 40 for c in "abc")
+    valid = f"{tip} {tree} {parent}\n{parent} {tree} \n".encode()
+    for listing, truncated in (
+        (valid, True),
+        (f"{tip} {tree} {parent}\n".encode(), False),
+        (f"{parent} {tree} \n".encode(), False),
+        (f"{tip} invalid {parent}\n{parent} {tree} \n".encode(), False),
+        (f"{tip} {tree} {parent}\n{'d' * 40} {tree} \n".encode(), False),
+    ):
+        calls = []
+        def fake(root, args, **kwargs):
+            calls.append((args, kwargs))
+            if "--is-shallow-repository" in args:
+                return b"false\n", False, 0
+            if "rev-parse" in args:
+                return (tip + "\n").encode(), False, 0
+            return listing, truncated, 0
+
+        monkeypatch.setattr(g, "_git_run", fake)
+        with pytest.raises((g.GitInspectionError, ValueError)):
+            g.first_parent_tree_match(tmp_path, "main", tree)
+        assert calls[-1][0][-1] == tip
+        assert all("--no-replace-objects" in args and "--no-lazy-fetch" in args
+                   and "protocol.allow=never" in args and kw["timeout"] > 0 for args, kw in calls)
+
+
 # ──── git_work ────────────────────────────────────────────────────
 
 # git-work: a work branch from a PR head or remote branch, with its upstream config written directly.
