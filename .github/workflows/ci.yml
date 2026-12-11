@@ -5,6 +5,7 @@ on:
   pull_request:
   schedule:
     - cron: "30 7 * * *"  # 🔁 follow-main daily
+    - cron: "30 0-6,8-23 * * *"  # 📜 hourly: follow main only when the parent's AGENTS.md template moved
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -30,6 +31,7 @@ jobs:
         run: uv run --locked --python 3.12 python -m pytest -q tests/test_git.py -k committed_grep
 
   changes:
+    if: github.event.schedule != '30 0-6,8-23 * * *'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -163,5 +165,6 @@ jobs:
     permissions:
       contents: write
     with:
+      agents-check-cron: "30 0-6,8-23 * * *"
       node-version: "26.15.0"
       check: uv run --locked python -m pytest -q tests
