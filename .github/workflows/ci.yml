@@ -5,13 +5,14 @@ on:
   pull_request:
   schedule:
     - cron: "30 7 * * *"  # 🔁 follow-main daily
+    - cron: "30 0-6,8-23 * * *"  # 📜 hourly: follow main only when the parent's AGENTS.md template moved
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   python-result-parity:
     name: Python result parity
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.event.schedule != '30 0-6,8-23 * * *' }}
     permissions:
       contents: read
     runs-on: ubuntu-26.04
@@ -30,6 +31,7 @@ jobs:
         run: uv run --locked --python 3.12 python -m pytest -q tests/test_git.py -k committed_grep
 
   changes:
+    if: github.event.schedule != '30 0-6,8-23 * * *'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -51,7 +53,7 @@ jobs:
             {"actions":["tests/test_actions.py"],"content":["tests/test_content.py"],"core":["tests/test_core.py"],"fleet":["tests/test_fleet.py"],"git":["tests/test_git.py"],"pin_mutations":["tests/test_pin_mutations.py"],"pr":["tests/test_pr.py"]}
 
   vendor-locked:
-    if: needs.changes.outputs.product_changed == 'true'
+    if: ${{ (needs.changes.outputs.product_changed == 'true') && github.event.schedule != '30 0-6,8-23 * * *' }}
     needs: changes
     name: Vendor locked baseline
     runs-on: ubuntu-latest
@@ -90,7 +92,7 @@ jobs:
 
   test:
     timeout-minutes: 30
-    if: needs.changes.outputs.product_changed == 'true'
+    if: ${{ (needs.changes.outputs.product_changed == 'true') && github.event.schedule != '30 0-6,8-23 * * *' }}
     needs: [changes, vendor-locked]
     runs-on: ubuntu-latest
     steps:
@@ -134,7 +136,7 @@ jobs:
 
   failure-identity:
     needs: [changes, vendor-locked, test, actionlint, python-result-parity, follow-main]
-    if: ${{ !cancelled() && ((needs.changes.outputs.product_changed == 'true' && needs.test.result != 'skipped') || contains(needs.*.result, 'failure')) }}
+    if: ${{ (!cancelled() && ((needs.changes.outputs.product_changed == 'true' && needs.test.result != 'skipped') || contains(needs.*.result, 'failure'))) && (github.event.schedule != '30 0-6,8-23 * * *' || needs.follow-main.outputs.result-commit-sha != '') }}
     permissions:
       contents: read
       actions: read
@@ -149,7 +151,7 @@ jobs:
 
   actionlint:
     needs: changes
-    if: needs.changes.outputs.workflow_changed == 'true'
+    if: ${{ (needs.changes.outputs.workflow_changed == 'true') && github.event.schedule != '30 0-6,8-23 * * *' }}
     permissions:
       contents: read
     uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-actionlint.yml@main
@@ -163,5 +165,6 @@ jobs:
     permissions:
       contents: write
     with:
+      agents-check-cron: "30 0-6,8-23 * * *"
       node-version: "26.15.0"
       check: uv run --locked python -m pytest -q tests
