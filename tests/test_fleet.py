@@ -1907,6 +1907,46 @@ def test_git_blob_sha_matches_git(tmp_path):
     assert g.git_blob_sha(MOD) == subprocess.run(["git", "hash-object", str(tmp_path / "f")], capture_output=True, text=True).stdout.strip()
 
 
+@pytest.mark.parametrize("body", [b"", b"line\n" * 40])
+def test_remote_file_reuses_verified_inline_bytes(body):
+    meta = {"type": "file", "sha": g.git_blob_sha(body), "size": len(body),
+            "encoding": "base64", "content": base64.encodebytes(body).decode("ascii")}
+    with patch.object(g, "request", return_value=meta) as req:
+        result = g.remote_file("o/up", "mod.py", C1, transport="urllib")
+    assert result["text"] == body.decode("utf-8")
+    assert result["blob_sha"] == meta["sha"]
+    assert result["sha256"] == hashlib.sha256(body).hexdigest()
+    assert result["size"] == len(body)
+    req.assert_called_once_with("GET", f"repos/o/up/contents/mod.py?ref={C1}",
+                                transport="urllib", timeout=30)
+
+
+@pytest.mark.parametrize("changes,code", [
+    ({"content": "eHl6"}, "blob_identity_mismatch"),
+    ({"size": 2}, "blob_identity_mismatch"),
+    ({"size": 1, "content": "YWJjZA=="}, "file_too_large"),
+])
+def test_remote_file_rejects_inconsistent_inline_bytes(changes, code):
+    body = b"abc"
+    meta = {"type": "file", "sha": g.git_blob_sha(body), "size": len(body),
+            "encoding": "base64", "content": base64.b64encode(body).decode("ascii")}
+    meta.update(changes)
+    with patch.object(g, "request", return_value=meta) as req, pytest.raises(g.Error) as exc:
+        g.remote_file("o/up", "mod.py", C1, transport="urllib", max_bytes=3)
+    assert exc.value.code == code
+    req.assert_called_once()
+
+
+def test_remote_file_encoding_none_retains_verified_blob_fallback():
+    body = b"abc"
+    meta = {"type": "file", "sha": g.git_blob_sha(body), "size": len(body),
+            "encoding": "none", "content": ""}
+    blob = {"encoding": "base64", "content": base64.b64encode(body).decode("ascii")}
+    with patch.object(g, "request", side_effect=[meta, blob]) as req:
+        assert g._remote_file("o/up", "mod.py", C1, transport="urllib") == body
+    assert req.call_count == 2
+
+
 def test_remote_file_checks_blob_identity():
     meta = {"type": "file", "sha": g.git_blob_sha(MOD), "size": len(MOD)}
     good = {"encoding": "base64", "content": base64.b64encode(MOD).decode()}
