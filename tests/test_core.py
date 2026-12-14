@@ -264,6 +264,33 @@ class T(unittest.TestCase):
   x=g.post_comment("o/r",1,"mail x@y.example")
   self.assertEqual(x["status"],"planned")
 
+ def test_actions_environment_identity_reads_only_metadata(self):
+  env={"GITHUB_REPOSITORY":"owner/repo","GITHUB_RUN_ID":"123","GITHUB_RUN_ATTEMPT":"2",
+       "GITHUB_EVENT_NAME":"push","GITHUB_JOB":"local-ci","GITHUB_SHA":"A"*40,
+       "GITHUB_TOKEN":"secret","RUNNER_NAME":"private-host","GITHUB_WORKSPACE":"/private/path"}
+  expected={"repository":"owner/repo","run_id":"123","run_attempt":"2",
+            "event":"push","job":"local-ci","event_sha":"a"*40}
+  with mock.patch.object(g,"request",side_effect=AssertionError("network")), \
+       mock.patch.object(g.subprocess,"run",side_effect=AssertionError("git")):
+   observed=g.actions_environment_identity(env=env)
+  self.assertEqual(observed,expected)
+  env["GITHUB_RUN_ATTEMPT"]="3"
+  self.assertEqual(observed,expected)
+  self.assertEqual(g.actions_environment_identity(env=env)["run_attempt"],"3")
+
+ def test_actions_environment_identity_missing_and_invalid(self):
+  empty={"repository":None,"run_id":None,"run_attempt":None,
+         "event":None,"job":None,"event_sha":None}
+  with mock.patch.dict(os.environ,{"GITHUB_RUN_ID":"123"},clear=True):
+   self.assertEqual(g.actions_environment_identity(env={}),empty)
+   self.assertEqual(g.actions_environment_identity()["run_id"],"123")
+  self.assertEqual(g.actions_environment_identity(env={
+      "GITHUB_REPOSITORY":"../repo","GITHUB_RUN_ID":"0","GITHUB_RUN_ATTEMPT":"-1",
+      "GITHUB_EVENT_NAME":"invalid event","GITHUB_JOB":"/private/path","GITHUB_SHA":"short"}),empty)
+  for value in (True,123,"","0","01","1"*21,"１２"):
+   with self.subTest(value=value):
+    self.assertIsNone(g.actions_environment_identity(env={"GITHUB_RUN_ID":value})["run_id"])
+
  def test_local_identity_prefers_provided_contract(self):
   x=g.local_identity(identity={"sha":"A"*40,"ref":"main","dirty":False,"source":"metadata"})
   self.assertEqual(x["sha"],"a"*40); self.assertEqual(x["source"],"metadata")

@@ -14,6 +14,17 @@ Single-file, stdlib-only Python interface for portable GitHub identity and opera
 - Guarded writes with dry-run/verification and mutation-uncertainty handling
 - Designed to absorb the proven GitHub-operation patterns currently spread across BrowserTestKit, Ironmate, Flutter, MAKIMONO and Aoi
 
+### Local Actions environment identity
+
+`actions_environment_identity(env=None)` reads only the allowlisted repository,
+run ID, attempt, event, job key and event SHA from the supplied environment (or
+the current process). It performs no Git or network calls; missing or malformed
+values become `None`, and run identifiers remain strings. Consumers may reuse
+one returned observation within the same execution scope. It does not verify
+freshness, matrix/checkout identity or the actual job ID. Use the existing
+`run`, `jobs` and checkout identity APIs for those checks. Never use the event
+SHA as proof of a separate checkout's HEAD.
+
 ### Local first-parent history
 
 `first_parent_lag(chain, pinned)` validates a supplied contiguous tip-to-oldest first-parent chain and counts commits and merges after the pin (SHA-1 or SHA-256 IDs). `load_first_parent(repo, ref, pinned, max_bytes=..., timeout=...)` resolves the tip once, reads the local immutable commit using the bounded Git runner, and returns `(lag, sha256_of_listing)`. It disables replacement refs and lazy fetch; truncated or unverified history never becomes a count. No network, writes, or graph-specific interpretation. Transferred from OnTautoLogy.
