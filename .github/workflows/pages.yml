@@ -1,7 +1,7 @@
 name: Pages
 
 # Publishes the usage guide: docs/guide.page.json (a pswb-page/1 spec, data only). The parent's reusable
-# workflow renders it with the PySaiyanWeBoo commit pinned there — no HTML, CSS or JS lives in this repository.
+# workflow renders it with PySaiyanWeBoo@main (the shared header) — no HTML, CSS or JS lives in this repository.
 # Pull requests build the page (an invalid spec fails there); only main deploys.
 on:
   push:
@@ -16,7 +16,7 @@ on:
       - "assets/branding/**"
       - ".github/workflows/pages.yml"
   schedule:
-    - cron: "52 18 * * 1"   # 🔁 weekly: the guide follows PySaiyanWeBoo@main and the code its 🧩 機能一覧 reads
+    - cron: "52 18 * * *"   # 🔁 daily: the guide follows PySaiyanWeBoo@main (the shared header) and the code its 🧩 機能一覧 reads
 
 permissions:
   contents: read
