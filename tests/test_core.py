@@ -15,6 +15,7 @@ import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -57,6 +58,26 @@ class SharedVendorLoader(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("run-tests", result.stdout)
+
+    def test_stdlib_failure_still_runs_pytest_and_keeps_the_failure(self):
+        from scripts import ci_checks
+
+        root = Path(__file__).resolve().parents[1]
+        for stdlib_exit, pytest_exit, expected in ((3, 0, 3), (3, 1, 1), (0, 0, 0), (None, 0, 1)):
+            calls = []
+
+            def fake(argv, *, cwd=None, check=True, capture=False):
+                calls.append((list(argv), check))
+                return mock.Mock(returncode=stdlib_exit if "unittest" in argv else pytest_exit)
+
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ci_checks, "_run", fake), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                junit = os.path.join(tmp, "reports", "junit.xml")
+                code = ci_checks.cmd_run_tests(root, junitxml=junit, run_all="true", selected_suites="[]")
+            self.assertEqual(code, expected)
+            self.assertEqual([("unittest" in argv, check) for argv, check in calls], [(True, False), (False, False)])
+            self.assertIn(f"--junitxml={junit}", calls[1][0])
+            self.assertEqual("::error::" in out.getvalue(), bool(expected and stdlib_exit != 0))
 
 
 # ──── gh_identity ─────────────────────────────────────────────────

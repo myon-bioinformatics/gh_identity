@@ -55,16 +55,24 @@ def cmd_import_smoke() -> int:
 
 
 def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: str) -> int:
-    """Run stdlib test_core.py when applicable and execute pytest with JUnit output."""
+    """Run stdlib test_core.py when applicable and execute pytest with JUnit output.
+
+    A failing stdlib run no longer stops the attempt: pytest still writes the JUnit report for
+    every selected suite, and the exit status stays nonzero when either stage failed.
+    """
     targets = _cli_args.suite_paths(root, run_all, selected_suites, "tests/test_{}.py") or ["tests"]
+    stdlib_code = 0
     if targets == ["tests"] or "tests/test_core.py" in targets:
-        _run(
+        stdlib = _run(
             [sys.executable, "-S", "-m", "unittest", "discover", "-s", "tests", "-p", "test_core.py", "-v"],
-            cwd=root,
+            cwd=root, check=False,
         )
+        stdlib_code = int(stdlib.returncode if stdlib.returncode is not None else 1)
+        if stdlib_code:
+            print(f"::error::stdlib-only test_core.py (python -S) failed with exit {stdlib_code}; pytest still runs for the JUnit report")
     (root / junitxml).parent.mkdir(parents=True, exist_ok=True)
     res = _run(["uv", "run", "--locked", "python", "-m", "pytest", "-q", *targets, f"--junitxml={junitxml}"], cwd=root, check=False)
-    return int(res.returncode if res.returncode is not None else 1)
+    return int(res.returncode if res.returncode is not None else 1) or stdlib_code
 
 
 def main(argv: list[str] | None = None) -> int:
