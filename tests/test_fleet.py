@@ -223,6 +223,8 @@ def test_ci_executes_node_parity_instead_of_skipping():
     assert "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" in job
     assert "node-version: '26.15.0'" in job
     assert "Require supported Node in parity CI" in job
+    # ⏱ the test job starts right after changes; the vendor baseline runs beside it, not before it
+    assert "\n    needs: changes  #" in job and "vendor-locked" not in job
 
 
 def test_no_per_tool_wrapper_and_readme_documents_the_direct_command():
