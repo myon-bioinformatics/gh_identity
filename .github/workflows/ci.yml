@@ -120,17 +120,28 @@ jobs:
         run: python -S -m scripts.ci_checks import-smoke
       - name: CLI smoke
         run: uv run --locked python gh_identity.py --help
+      # ⏱ tests/test_fleet.py (about 45% of the suite's time) runs beside the rest when the whole suite runs.
+      # A narrowed selection stays in the second step; scripts/ci_checks.py keeps each test file in exactly one step.
+      - name: Run the fleet tests with JUnit
+        id: fleet-tests
+        background: true
+        env:
+          RUN_ALL: ${{ needs.changes.outputs.run_all }}
+          SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
+        run: python -S -m scripts.ci_checks run-tests --only tests/test_fleet.py --junitxml reports/junit-fleet.xml
       - name: Run selected tests with JUnit
         env:
           RUN_ALL: ${{ needs.changes.outputs.run_all }}
           SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
-        run: python -S -m scripts.ci_checks run-tests --junitxml reports/junit.xml
+        run: python -S -m scripts.ci_checks run-tests --ignore tests/test_fleet.py --junitxml reports/junit.xml
+      # The fleet tests join here: their failure fails this job.
+      - wait: fleet-tests
       - name: Preserve JUnit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-py3.15
-          path: reports/junit.xml
+          path: reports/
           if-no-files-found: error
           retention-days: 14
 
@@ -144,7 +155,7 @@ jobs:
     with:
       producer-failed: ${{ contains(needs.*.result, 'failure') }}
       log-only: ${{ needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false' }}
-      expected-reports: ${{ (needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false') && '[]' || '["junit-py3.15/junit.xml"]' }}
+      expected-reports: ${{ (needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false') && '[]' || (needs.changes.outputs.run_all == 'false' && '["junit-py3.15/junit.xml"]' || '["junit-py3.15/junit.xml","junit-py3.15/junit-fleet.xml"]') }}
       artifact-pattern: junit-*
       output-artifact: failure-identity
       commit-sha: ${{ github.event.pull_request.head.sha || github.sha }}

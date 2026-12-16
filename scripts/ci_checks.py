@@ -54,13 +54,27 @@ def cmd_import_smoke() -> int:
     return 0
 
 
-def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: str) -> int:
+def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: str,
+                  only: str = "", ignore: str = "") -> int:
     """Run stdlib test_core.py when applicable and execute pytest with JUnit output.
 
     A failing stdlib run no longer stops the attempt: pytest still writes the JUnit report for
     every selected suite, and the exit status stays nonzero when either stage failed.
+
+    ``only`` and ``ignore`` name one test file that runs beside the rest when the whole suite runs:
+    the ``only`` call runs just that file, the ``ignore`` call runs everything else, so each test
+    file still runs exactly once. A narrowed selection stays in the ``ignore`` call unchanged and
+    the ``only`` call does nothing (it writes no report).
     """
     targets = _cli_args.suite_paths(root, run_all, selected_suites, "tests/test_{}.py") or ["tests"]
+    if only:
+        if targets != ["tests"]:
+            print(f"selected suites run in the other step; {only} is not run here and no report is written")
+            return 0
+        (root / junitxml).parent.mkdir(parents=True, exist_ok=True)
+        res = _run(["uv", "run", "--locked", "python", "-m", "pytest", "-q", only, f"--junitxml={junitxml}"], cwd=root, check=False)
+        return int(res.returncode if res.returncode is not None else 1)
+    beside = [f"--ignore={ignore}"] if ignore and targets == ["tests"] else []
     stdlib_code = 0
     if targets == ["tests"] or "tests/test_core.py" in targets:
         stdlib = _run(
@@ -71,7 +85,7 @@ def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: s
         if stdlib_code:
             print(f"::error::stdlib-only test_core.py (python -S) failed with exit {stdlib_code}; pytest still runs for the JUnit report")
     (root / junitxml).parent.mkdir(parents=True, exist_ok=True)
-    res = _run(["uv", "run", "--locked", "python", "-m", "pytest", "-q", *targets, f"--junitxml={junitxml}"], cwd=root, check=False)
+    res = _run(["uv", "run", "--locked", "python", "-m", "pytest", "-q", *targets, f"--junitxml={junitxml}", *beside], cwd=root, check=False)
     return int(res.returncode if res.returncode is not None else 1) or stdlib_code
 
 
@@ -87,13 +101,17 @@ def main(argv: list[str] | None = None) -> int:
     rt.add_argument("--junitxml", default="reports/junit.xml", help="JUnit XML output path.")
     rt.add_argument("--run-all", default=os.environ.get("RUN_ALL", "true"), help="classify-changes run_all flag.")
     rt.add_argument("--selected-suites", default=os.environ.get("SELECTED_SUITES", "[]"), help="JSON array of suite names.")
+    beside = rt.add_mutually_exclusive_group()
+    beside.add_argument("--only", default="", help="Whole-suite runs: run just this test file (a narrowed selection: do nothing).")
+    beside.add_argument("--ignore", default="", help="Whole-suite runs: leave this test file to the --only call.")
     args = parser.parse_args(argv)
     if args.command == "verify-vendor":
         return cmd_verify_vendor(ROOT, expected_sha=args.expected_sha, event_name=args.event_name, ref=args.ref)
     if args.command == "import-smoke":
         return cmd_import_smoke()
     if args.command == "run-tests":
-        return cmd_run_tests(ROOT, junitxml=args.junitxml, run_all=args.run_all, selected_suites=args.selected_suites)
+        return cmd_run_tests(ROOT, junitxml=args.junitxml, run_all=args.run_all, selected_suites=args.selected_suites,
+                             only=args.only, ignore=args.ignore)
     raise SystemExit(2)
 
 
