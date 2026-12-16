@@ -777,21 +777,34 @@ class HabitsAndConsolidationTests(unittest.TestCase):
 # ──── capabilities_versions ───────────────────────────────────────
 
 def test_capabilities_versions_present(monkeypatch):
-    monkeypatch.setattr(g, "tool_versions", lambda commands: {"git": "2.47.1", "gh": "2.65.0"})
-    monkeypatch.setattr(g, "gh_available", lambda: True)
-    monkeypatch.setattr(g.shutil, "which", lambda command: "/usr/bin/" + command)
+    lookups, runs = [], []
+    def which(command):
+        lookups.append(command)
+        return "/usr/bin/" + command
+    def run(args, **kwargs):
+        runs.append(args)
+        version = "git version 2.47.1" if args[0].endswith("/git") else "gh version 2.65.0"
+        return g.subprocess.CompletedProcess(args, 0, version, "")
+    monkeypatch.setattr(g.shutil, "which", which)
+    monkeypatch.setattr(g.subprocess, "run", run)
     out = g.capabilities()
     assert out["schema"] == "gh-identity-capabilities/1"
     assert out["git"] is True and out["gh"] is True
     assert out["git_version"] == "2.47.1"
     assert out["gh_version"] == "2.65.0"
+    assert lookups == ["git", "gh"]
+    assert len(runs) == 2
 
 
 def test_capabilities_missing_versions_are_null(monkeypatch):
-    monkeypatch.setattr(g, "tool_versions", lambda commands: {})
-    monkeypatch.setattr(g, "gh_available", lambda: False)
-    monkeypatch.setattr(g.shutil, "which", lambda command: None)
+    lookups = []
+    def which(command):
+        lookups.append(command)
+        return None
+    monkeypatch.setattr(g.shutil, "which", which)
+    monkeypatch.setattr(g.subprocess, "run", lambda *a, **kw: pytest.fail("absent tool must not run"))
     out = g.capabilities()
+    assert lookups == ["git", "gh"]
     assert out["git"] is False and out["gh"] is False
     assert out["git_version"] is None and out["gh_version"] is None
 
@@ -813,6 +826,7 @@ def test_capabilities_version_probe_is_bounded_and_nonfatal(monkeypatch):
     monkeypatch.setattr(g.subprocess, "run", run)
     out = g.capabilities()
     assert out["git_version"] is None and out["gh_version"] is None
+    assert out["git"] is True and out["gh"] is True
     assert len(calls) == 2
     assert all(kwargs["timeout"] == 5.0 for _, kwargs in calls)
     assert all(kwargs["check"] is False for _, kwargs in calls)
@@ -830,6 +844,20 @@ def test_capabilities_malformed_and_timeout_nonfatal(monkeypatch):
     monkeypatch.setattr(g.subprocess, "run", run)
     out = g.capabilities()
     assert out["git_version"] is None and out["gh_version"] is None
+
+
+def test_tool_versions_repeated_command_observed_once(monkeypatch):
+    lookups, runs = [], []
+    def which(command):
+        lookups.append(command)
+        return "/bin/" + command
+    def run(args, **kwargs):
+        runs.append(args)
+        return g.subprocess.CompletedProcess(args, 0, "v26.1.0", "")
+    monkeypatch.setattr(g.shutil, "which", which)
+    monkeypatch.setattr(g.subprocess, "run", run)
+    assert g.tool_versions(["node", "node"]) == {"node": "26.1.0"}
+    assert lookups == ["node"] and len(runs) == 1
 
 
 # ──── cli_exception_merge ─────────────────────────────────────────
