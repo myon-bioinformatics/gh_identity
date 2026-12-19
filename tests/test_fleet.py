@@ -115,10 +115,9 @@ class TestCIPythonSetup(unittest.TestCase):
         self.assertEqual(lock["requires-python"], project["project"]["requires-python"])
         self.assertEqual(project["project"]["dependencies"], [])
         test = job_text(".github/workflows/ci.yml", "test")
-        self.assertEqual(test.count("python -S -m scripts.ci_checks run-tests --ignore tests/test_fleet.py --ignore tests/test_git.py --junitxml reports/junit.xml\n"), 1)
+        self.assertEqual(test.count("python -S -m scripts.ci_checks run-tests --ignore tests/test_fleet.py --junitxml reports/junit.xml\n"), 1)
         self.assertEqual(test.count("python -S -m scripts.ci_checks run-tests --only tests/test_fleet.py --junitxml reports/junit-fleet.xml\n"), 1)
-        self.assertEqual(test.count("python -S -m scripts.ci_checks run-tests --only tests/test_git.py --junitxml reports/junit-git.xml\n"), 1)
-        self.assertEqual(test.count("scripts.ci_checks run-tests"), 3)
+        self.assertEqual(test.count("scripts.ci_checks run-tests"), 2)
         ci_checks = (ROOT / "scripts/ci_checks.py").read_text(encoding="utf-8")
         self.assertIn('"-p", "test_core.py"', ci_checks)
         self.assertLess(ci_checks.index("test_core.py"), ci_checks.index('"pytest"'))
@@ -135,29 +134,22 @@ class TestCIPythonSetup(unittest.TestCase):
         self.assertIn("name: junit-py3.15", workflow)
 
     def test_fleet_tests_run_beside_the_rest_and_join_before_the_report_upload(self):
-        # ⏱ the fleet and git files each start in the background, the rest runs in the foreground, and the
-        # job joins both background steps before the upload, so their failure fails the job and all reports are kept
+        # ⏱ the fleet file starts in the background, the rest runs in the foreground, and the job joins
+        # the fleet step before the upload, so its failure fails the job and both reports are kept
         job = job_text(".github/workflows/ci.yml", "test")
         self.assertTrue((ROOT / "tests/test_fleet.py").is_file())
-        self.assertTrue((ROOT / "tests/test_git.py").is_file())
         fleet_step = job.index("id: fleet-tests\n")
-        git_step = job.index("id: git-tests\n")
         rest = job.index("name: Run selected tests with JUnit")
         joined = job.index("- wait: fleet-tests\n")
-        git_joined = job.index("- wait: git-tests\n")
         upload = job.index("name: Preserve JUnit report")
         self.assertLess(job.index("name: CLI smoke"), fleet_step)
-        self.assertLess(fleet_step, git_step)
-        self.assertLess(git_step, rest)
+        self.assertLess(fleet_step, rest)
         self.assertLess(rest, joined)
-        self.assertLess(joined, git_joined)
-        self.assertLess(git_joined, upload)
-        self.assertIn("background: true", job[fleet_step:git_step])
-        self.assertIn("background: true", job[git_step:rest])
-        self.assertEqual(job.count("background: true"), 2)
+        self.assertLess(joined, upload)
+        self.assertIn("background: true", job[fleet_step:rest])
+        self.assertEqual(job.count("background: true"), 1)
         self.assertEqual(job.count("- wait: fleet-tests\n"), 1)
-        self.assertEqual(job.count("- wait: git-tests\n"), 1)
-        for step in (job[fleet_step:git_step], job[git_step:rest], job[rest:joined]):
+        for step in (job[fleet_step:rest], job[rest:joined]):
             self.assertIn("RUN_ALL: ${{ needs.changes.outputs.run_all }}", step)
             self.assertIn("SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}", step)
         self.assertNotIn("continue-on-error", job)
@@ -189,15 +181,14 @@ def test_ci_runs_selected_test_files_or_full_suite(monkeypatch, run_all, suites,
     pytest_argv = ["uv", "run", "--locked", "python", "-m", "pytest", "-q"]
     expected.append([*pytest_argv, *targets.split(), "--junitxml=reports/junit.xml"])
     assert calls == expected
-    # ⏱ whole suite: two files each run beside the rest, each file exactly once; a narrowed selection stays in one call
-    fleet_file, git_file, whole = "tests/test_fleet.py", "tests/test_git.py", targets == "tests"
+    # ⏱ whole suite: one file runs beside the rest, each file exactly once; a narrowed selection stays in one call
+    fleet_file, whole = "tests/test_fleet.py", targets == "tests"
     calls.clear()
-    assert ci_checks.cmd_run_tests(ROOT, junitxml="reports/junit.xml", run_all=run_all, selected_suites=suites, ignore=[fleet_file, git_file]) == 0
-    assert calls == expected[:-1] + [expected[-1] + (["--ignore=" + fleet_file, "--ignore=" + git_file] if whole else [])]
-    for beside_file, report in ((fleet_file, "reports/junit-fleet.xml"), (git_file, "reports/junit-git.xml")):
-        calls.clear()
-        assert ci_checks.cmd_run_tests(ROOT, junitxml=report, run_all=run_all, selected_suites=suites, only=beside_file) == 0
-        assert calls == ([[*pytest_argv, beside_file, "--junitxml=" + report]] if whole else [])
+    assert ci_checks.cmd_run_tests(ROOT, junitxml="reports/junit.xml", run_all=run_all, selected_suites=suites, ignore=fleet_file) == 0
+    assert calls == expected[:-1] + [expected[-1] + (["--ignore=" + fleet_file] if whole else [])]
+    calls.clear()
+    assert ci_checks.cmd_run_tests(ROOT, junitxml="reports/junit-fleet.xml", run_all=run_all, selected_suites=suites, only=fleet_file) == 0
+    assert calls == ([[*pytest_argv, fleet_file, "--junitxml=reports/junit-fleet.xml"]] if whole else [])
 
 
 def test_ci_fleet_lane_keeps_the_pytest_exit_status(monkeypatch):
@@ -208,10 +199,6 @@ def test_ci_fleet_lane_keeps_the_pytest_exit_status(monkeypatch):
                                    only="tests/test_fleet.py") == 1
     with pytest.raises(SystemExit):
         ci_checks.main(["run-tests", "--only", "tests/test_fleet.py", "--ignore", "tests/test_fleet.py"])
-    seen = []
-    monkeypatch.setattr(ci_checks, "cmd_run_tests", lambda root, **kwargs: seen.append(kwargs) or 0)
-    assert ci_checks.main(["run-tests", "--ignore", "tests/test_fleet.py", "--ignore", "tests/test_git.py"]) == 0
-    assert seen[0]["ignore"] == ["tests/test_fleet.py", "tests/test_git.py"] and seen[0]["only"] == ""
 
 
 @pytest.mark.parametrize(("event", "ref", "check_rc", "recreate_rc", "same_sha", "calls", "rc"), [
@@ -4172,7 +4159,7 @@ class SharedFailureHandoffTests(unittest.TestCase):
         job = fleet.workflow_job(ROOT, "failure-identity", "ci.yml")
         self.assertIn("needs: [changes, vendor-locked, test, actionlint, python-result-parity, follow-main]", job)
         self.assertIn("log-only: ${{ needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false' }}", job)
-        self.assertIn("expected-reports: ${{ (needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false') && '[]' || (needs.changes.outputs.run_all == 'false' && '[\"junit-py3.15/junit.xml\"]' || '[\"junit-py3.15/junit.xml\",\"junit-py3.15/junit-fleet.xml\",\"junit-py3.15/junit-git.xml\"]') }}", job)
+        self.assertIn("expected-reports: ${{ (needs.changes.result == 'success' && needs.changes.outputs.product_changed == 'false') && '[]' || (needs.changes.outputs.run_all == 'false' && '[\"junit-py3.15/junit.xml\"]' || '[\"junit-py3.15/junit.xml\",\"junit-py3.15/junit-fleet.xml\"]') }}", job)
         self.assertIn("if: ${{ !cancelled() && ((needs.changes.outputs.product_changed == 'true' && needs.test.result != 'skipped') || contains(needs.*.result, 'failure')) }}", job)
         self.assertIn("producer-failed: ${{ contains(needs.*.result, 'failure') }}", job)
         self.assertIn("reusable-junit-identity.yml@main", job)
