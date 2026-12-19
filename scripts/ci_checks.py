@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from scripts.cli_support import cli_args as _cli_args
@@ -55,16 +56,16 @@ def cmd_import_smoke() -> int:
 
 
 def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: str,
-                  only: str = "", ignore: str = "") -> int:
+                  only: str = "", ignore: Sequence[str] = ()) -> int:
     """Run stdlib test_core.py when applicable and execute pytest with JUnit output.
 
     A failing stdlib run no longer stops the attempt: pytest still writes the JUnit report for
     every selected suite, and the exit status stays nonzero when either stage failed.
 
-    ``only`` and ``ignore`` name one test file that runs beside the rest when the whole suite runs:
-    the ``only`` call runs just that file, the ``ignore`` call runs everything else, so each test
-    file still runs exactly once. A narrowed selection stays in the ``ignore`` call unchanged and
-    the ``only`` call does nothing (it writes no report).
+    ``only`` names one test file that runs beside the rest when the whole suite runs, and ``ignore``
+    lists every such file: each ``only`` call runs just its file, the ``ignore`` call runs everything
+    else, so each test file still runs exactly once. A narrowed selection stays in the ``ignore`` call unchanged and
+    the ``only`` calls do nothing (they write no report).
     """
     targets = _cli_args.suite_paths(root, run_all, selected_suites, "tests/test_{}.py") or ["tests"]
     if only:
@@ -74,7 +75,7 @@ def cmd_run_tests(root: Path, *, junitxml: str, run_all: str, selected_suites: s
         (root / junitxml).parent.mkdir(parents=True, exist_ok=True)
         res = _run(["uv", "run", "--locked", "python", "-m", "pytest", "-q", only, f"--junitxml={junitxml}"], cwd=root, check=False)
         return int(res.returncode if res.returncode is not None else 1)
-    beside = [f"--ignore={ignore}"] if ignore and targets == ["tests"] else []
+    beside = [f"--ignore={path}" for path in ignore] if targets == ["tests"] else []
     stdlib_code = 0
     if targets == ["tests"] or "tests/test_core.py" in targets:
         stdlib = _run(
@@ -103,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     rt.add_argument("--selected-suites", default=os.environ.get("SELECTED_SUITES", "[]"), help="JSON array of suite names.")
     beside = rt.add_mutually_exclusive_group()
     beside.add_argument("--only", default="", help="Whole-suite runs: run just this test file (a narrowed selection: do nothing).")
-    beside.add_argument("--ignore", default="", help="Whole-suite runs: leave this test file to the --only call.")
+    beside.add_argument("--ignore", action="append", default=[], help="Whole-suite runs: leave this test file to its --only call (repeatable).")
     args = parser.parse_args(argv)
     if args.command == "verify-vendor":
         return cmd_verify_vendor(ROOT, expected_sha=args.expected_sha, event_name=args.event_name, ref=args.ref)
