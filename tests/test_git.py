@@ -493,9 +493,19 @@ def test_ssh_failure_kills_children_and_hides_stderr(clones, isolated, tmp_path,
     assert 'FAKE_SECRET_SSH' not in json.dumps(out)
     assert not (tmp_path / 'trace').exists() and not (tmp_path / 'curl-trace').exists()
     if os.path.exists('/proc'):
-        stat = '/proc/' + pidfile.read_text().strip() + '/stat'
-        # A reparented zombie is dead and cannot keep transfer pipes open.
-        assert not os.path.exists(stat) or open(stat).read().split()[2] == 'Z'
+        stat = Path('/proc/' + pidfile.read_text().strip() + '/stat')
+        def alive():
+            try:
+                # A reparented zombie is dead and cannot keep transfer pipes open.
+                return stat.read_text().split()[2] != 'Z'
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+        # SIGKILL reaches the group asynchronously: the grandchild can still be runnable ('R') for a
+        # moment after git_work returns (CI run 49745232212), so observe its death for a bounded time.
+        deadline = time.monotonic() + 5
+        while alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not alive()
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='controlled POSIX transport wrappers')
