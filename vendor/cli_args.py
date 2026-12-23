@@ -1590,7 +1590,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         "--response-max-bytes",
         type=int,
         default=None,
-        help="reject stdout larger than this UTF-8 byte cap (Node bridge sets CLI_RENDER_RESPONSE_MAX_BYTES)",
+        help="reject stdout larger than this UTF-8 byte cap (default: no cap)",
     )
     try:
         args = parser.parse_args(None if argv is None else list(argv))
