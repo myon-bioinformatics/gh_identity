@@ -1,0 +1,109 @@
+schema: pswb-page/1
+title: gh_identity 利用ガイド
+theme: modern
+description: GitHub とローカル Git を読み取り専用で観測する単一ファイルのツール（gh があれば使い、なければ urllib）。
+icon: ./icon.png
+favicon: ./favicon.png
+blocks[3]:
+  - type: badges
+    items[4]: 📄 単一ファイル,🧰 標準ライブラリのみ,🐍 Python 3.12+,👀 読み取り専用
+  - type: tabs
+    id: guide
+    tabs[2]:
+      - label: 🧩 機能一覧
+        blocks[3]:
+          - type: section
+            title: 📥 取得
+            blocks[2]{type,text}:
+              text,1 ファイルを置くだけで動きます（pip 不要）。
+              output,"curl -fsSLO https://raw.githubusercontent.com/myon-bioinformatics/gh_identity/main/gh_identity.py"
+          - type: section
+            title: ▶️ 実行
+            blocks[7]:
+              - type: card
+                title: 🧭 いまの位置
+                text: 引数なしで、ローカルと GitHub の現在地をまとめて出します。 下の JSON は省略した見本です。手元の結果で対象リポジトリと作業場所を確認してから次の操作を選びます。所在を調べた段階では、リモートの変更や承認は行っていません。
+                blocks[1]{type,text}:
+                  output,"$ python gh_identity.py\n{\"schema\": \"gh-identity-overview/1\", \"environment\": {…}, \"local\": {…}, …}"
+              - type: card
+                title: 📍 ローカルだけ
+                text: cwd・Git のトップ・HEAD・変更数・リモート（通信なし）。
+                blocks[1]{type,text}:
+                  output,"$ python gh_identity.py local-position\n{\"schema\": \"gh-identity-local-position/1\", \"cwd\": \"…\", \"git\": {…}}"
+              - type: card
+                title: 🧰 使える道具
+                text: python / gh / git / トークンの有無を出します。
+                blocks[1]{type,text}:
+                  output,"$ python gh_identity.py capabilities\n{\"schema\": \"gh-identity-capabilities/1\", \"python\": \"…\", \"gh\": true, \"git\": true, …}"
+              - type: card
+                title: ✅ PR のチェック
+                text: OWNER/REPO#N の check-runs。終了コード 0=緑 / 1=失敗 / 3=保留。
+                blocks[1]{type,text}:
+                  output,$ python gh_identity.py pr-checks OWNER/REPO#N
+              - type: card
+                title: 🔀 まとめてマージできるか
+                text: 複数の open PR が衝突しないかを、何も push せずに試します。
+                blocks[1]{type,text}:
+                  output,$ python gh_identity.py merge-preview OWNER/REPO --all-open
+              - type: card
+                title: 📌 ピンがマージコミットか
+                text: pin-audit は読み取り専用です。各結果に parent_count と kind（merge / single / root / unknown）が付きます。--require-merge-commit を付けると、main の first-parent 上で親が 2 未満のピンは not_merge、親の数が読めないピンは unknown_parents になり、どちらも終了コード 1 です。--include-markdown は README.md と docs/**/*.md だけを見ます。コードの中では OWNER/REPO@40桁だけを取り、地の文は同じ行の OWNER/REPO、または隣の行でもよい github.com のリポジトリ URL に結び付いた 40 桁（小文字、全ゼロ以外）だけです。隣の行のチェックサム、issues や pull の URL、and/or、docs/guide.md は取りません。リポジトリ名は .github のようにドットで始まってもよく、. と .. だけは拒否します。
+                blocks[1]{type,text}:
+                  output,$ python gh_identity.py pin-audit --require-merge-commit --include-markdown --repo OWNER/REPO
+              - type: card
+                title: 🧭 コミットの分類
+                text: commit-classify は first-parent に乗っているか、親の数、紐づく PR をまとめて返します。履歴の歩き方は first-parent の API と --exact だけで、新しい walker はありません。--exact の親の数は git cat-file、それ以外は API です。
+                blocks[1]{type,text}:
+                  output,$ python gh_identity.py commit-classify OWNER/REPO SHA --exact --text
+          - type: section
+            title: 🐍 Python から呼ぶ
+            blocks[1]{type,text}:
+              output,python gh_identity.py --help   # サブコマンド一覧
+      - label: 🔬 検証ガイド
+        blocks[1]:
+          - type: runbook
+            id: verify
+            books[2]:
+              - label: 🐍 python
+                intro: 🤖 のついた手順は CI で実際に動かし、出た結果をそのまま載せています。
+                runbook:
+                  key: gh-identity/python
+                  steps[4]:
+                    - id: get
+                      title: 📥 ファイルを置く
+                      command: "curl -fsSLO https://raw.githubusercontent.com/myon-bioinformatics/gh_identity/main/gh_identity.py"
+                      needs: 🌐 ネットワーク
+                    - id: local
+                      title: 📍 ローカルだけ
+                      command: python gh_identity.py local-position
+                      run: true
+                    - id: tools
+                      title: 🧰 使える道具
+                      command: python gh_identity.py capabilities
+                      run: true
+                    - id: checks
+                      title: ✅ PR のチェック
+                      command: python gh_identity.py pr-checks OWNER/REPO#N
+                      needs: 🌐 ネットワーク
+              - label: ⚡ uv
+                intro: uv があれば Python の版を気にせず動きます。
+                runbook:
+                  key: gh-identity/uv
+                  steps[2]:
+                    - id: get
+                      title: 📥 ファイルを置く
+                      command: "curl -fsSLO https://raw.githubusercontent.com/myon-bioinformatics/gh_identity/main/gh_identity.py"
+                      needs: 🌐 ネットワーク
+                    - id: local
+                      title: 📍 ローカルだけ
+                      command: uv run --no-project python gh_identity.py local-position
+                      run: true
+  - type: section
+    title: 🔗 リンク
+    blocks[1]:
+      - type: links
+        items[4]{label,href}:
+          📦 リポジトリ,"https://github.com/myon-bioinformatics/gh_identity"
+          📖 README,"https://github.com/myon-bioinformatics/gh_identity#readme"
+          📄 gh_identity.py,"https://github.com/myon-bioinformatics/gh_identity/blob/main/gh_identity.py"
+          📐 SPEC,"https://github.com/myon-bioinformatics/gh_identity/blob/main/SPEC.md"
