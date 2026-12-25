@@ -121,63 +121,11 @@ jobs:
       - name: CLI smoke
         run: uv run --locked python gh_identity.py --help
       # 🐺 Err-o-RoadRunner's sentinel watches the foreground suite, 🎭 NagoyAction gates its observation and PythDRagoras judges
-      # each condition (ONTO: graph, SakAnalytics: proportions). Own sources follow main.
-      - name: Fetch the sentinel (Err-o-RoadRunner)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # each condition (ONTO: graph, SakAnalytics: proportions). The parent's shared sentinel action fetches them from main.
+      - name: Fetch the sentinel and its gate providers
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/sentinel@main
         with:
-          repository: myon-bioinformatics/Err-o-RoadRunner
-          ref: main
-          path: .test-deps/sentinel/erroroadrunner
-          persist-credentials: false
-          sparse-checkout: |
-            /erroroadrunner.py
-            /errlib/
-            /pyproject.toml
-          sparse-checkout-cone-mode: false
-      - name: Fetch the gate (NagoyAction role-report)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: myon-bioinformatics/NagoyAction
-          ref: main
-          path: .test-deps/sentinel/nagoyaction
-          persist-credentials: false
-          sparse-checkout: |
-            /nagoyaction.py
-            /nagoyalib/__init__.py
-            /nagoyalib/role_tests.py
-            /nagoyalib/parallel.py
-            /vendor/cli_args.py
-          sparse-checkout-cone-mode: false
-      - name: Fetch the graph provider (ONTO)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: myon-bioinformatics/ONTO
-          ref: main
-          path: .test-deps/sentinel/onto
-          persist-credentials: false
-          sparse-checkout: |
-            /onto.py
-          sparse-checkout-cone-mode: false
-      - name: Fetch the condition judge (PythDRagoras)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: myon-bioinformatics/PythDRagoras
-          ref: main
-          path: .test-deps/sentinel/pythdragoras
-          persist-credentials: false
-          sparse-checkout: |
-            /pythlib/conditions.py
-          sparse-checkout-cone-mode: false
-      - name: Fetch the proportion provider (SakAnalytics)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: myon-bioinformatics/SakAnalytics
-          ref: main
-          path: .test-deps/sentinel/sakanalytics
-          persist-credentials: false
-          sparse-checkout: |
-            /sakalib/metrics.py
-          sparse-checkout-cone-mode: false
+          stage: fetch
       # ⏱ tests/test_fleet.py (about 45% of the suite's time) runs beside the rest when the whole suite runs.
       # A narrowed selection stays in the second step; scripts/ci_checks.py keeps each test file in exactly one step.
       - name: Run the fleet tests with JUnit
@@ -193,35 +141,24 @@ jobs:
           SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
         # 🐺 A hang is stopped at 300 s, before the 30-minute job limit, with its last words kept; the exit code is the suite's.
         run: >-
-          python -S .test-deps/sentinel/erroroadrunner/erroroadrunner.py run --timeout 300 --summary
+          python -S build/sentinel-deps/erroroadrunner/erroroadrunner.py run --timeout 300 --summary
           --junit reports/junit.xml
-          --report-json .test-deps/sentinel-report/sentinel.json --facts-json .test-deps/sentinel-report/sentinel-facts.json
+          --report-json build/sentinel/sentinel.json --facts-json build/sentinel/sentinel-facts.json
           --require "finishes=timed_out == false" --require "not_hung=hung == false"
           --expect "keeps_talking=longest_silence_seconds < 120" --
           python -S -m scripts.ci_checks run-tests --ignore tests/test_fleet.py --junitxml reports/junit.xml
       # The fleet tests join here: their failure fails this job.
       - wait: fleet-tests
       # 🎭 NagoyAction gates that observation on the propositions declared above; PythDRagoras judges each condition.
-      - name: Gate the suite observation on its declared propositions
-        if: ${{ !cancelled() && hashFiles('.test-deps/sentinel-report/sentinel-facts.json') != '' }}
-        run: >-
-          python -S .test-deps/sentinel/nagoyaction/nagoyaction.py role-report .test-deps/sentinel-report/sentinel-facts.json
-          --observation run=.test-deps/sentinel-report/sentinel-facts.json
-          --scope "${{ github.run_id }}/attempt-${{ github.run_attempt }}/py3.15"
-          --onto-source .test-deps/sentinel/onto/onto.py
-          --pyth-source .test-deps/sentinel/pythdragoras/pythlib/conditions.py
-          --saka-source .test-deps/sentinel/sakanalytics/sakalib/metrics.py
-          --report .test-deps/sentinel-report/role-report.json
       # Not junit-* and not under reports/: the collector's expected reports stay as they are.
-      - name: Preserve sentinel observation
-        if: ${{ !cancelled() && hashFiles('.test-deps/sentinel-report/sentinel-facts.json') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Gate and preserve the suite observation
+        if: ${{ !cancelled() && hashFiles('build/sentinel/sentinel-facts.json') != '' }}
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/sentinel@main
         with:
-          name: sentinel-py3.15
-          path: .test-deps/sentinel-report/
-          if-no-files-found: error
-          include-hidden-files: true
-          retention-days: 14
+          stage: gate
+          observation: build/sentinel
+          scope: ${{ github.run_id }}/attempt-${{ github.run_attempt }}/py3.15
+          artifact: sentinel-py3.15
       - name: Preserve JUnit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

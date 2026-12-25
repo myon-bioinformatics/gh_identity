@@ -159,10 +159,12 @@ class TestCIPythonSetup(unittest.TestCase):
 
     def _assert_sentinel_gate(self, job):
         # 🐺 Err-o-RoadRunner watches the foreground suite run; 🎭 NagoyAction gates the declared propositions on its observation.
-        deps, out = ".test-deps/sentinel", ".test-deps/sentinel-report"
+        deps, out = "build/sentinel-deps", "build/sentinel"
         facts = f"{out}/sentinel-facts.json"
         suite = "python -S -m scripts.ci_checks run-tests --ignore tests/test_fleet.py --junitxml reports/junit.xml"
         observed = f"        if: ${{{{ !cancelled() && hashFiles('{facts}') != '' }}}}"
+        shared = "        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/sentinel@main"
+        declared = lambda step: [line for line in step.splitlines() if line.strip() and not line.startswith("      #")]
         steps = job.split("\n      - ")
         run = next(i for i, step in enumerate(steps) if "          " + suite in step.splitlines())
         folded = lambda step: " ".join(line.strip() for line in step.split("        run: >-\n", 1)[1].splitlines() if line.startswith("          "))
@@ -173,47 +175,42 @@ class TestCIPythonSetup(unittest.TestCase):
             f' --expect "keeps_talking=longest_silence_seconds < 120" -- {suite}'))
         # The fleet tests join first, so a red gate never drops their report.
         self.assertEqual(steps[run + 1].split("\n", 1)[0], "wait: fleet-tests")
-        gate, keep, raw = steps[run + 2], steps[run + 3], steps[run + 4]
-        self.assertIn(observed, gate.splitlines())
-        self.assertEqual(folded(gate), (
-            f"python -S {deps}/nagoyaction/nagoyaction.py role-report {facts} --observation run={facts}"
-            ' --scope "${{ github.run_id }}/attempt-${{ github.run_attempt }}/py3.15"'
-            f" --onto-source {deps}/onto/onto.py --pyth-source {deps}/pythdragoras/pythlib/conditions.py"
-            f" --saka-source {deps}/sakanalytics/sakalib/metrics.py --report {out}/role-report.json"))
-        # Not junit-* and not under reports/: the collector's expected reports stay exact.
-        for expected in ("uses: actions/upload-artifact@", observed.strip(), "          name: sentinel-py3.15",
-                         f"          path: {out}/", "          if-no-files-found: error", "          include-hidden-files: true",
-                         "          retention-days: 14"):
-            self.assertIn(expected, keep)
+        # 🧩 The parent's shared action fetches the five providers from main, runs role-report and keeps the observation.
+        fetch = ["name: Fetch the sentinel and its gate providers", shared, "        with:", "          stage: fetch"]
+        self.assertEqual([declared(step) for step in steps[:run] if shared in step], [fetch])
+        gate, raw = steps[run + 2], steps[run + 3]
+        self.assertEqual(declared(gate), [  # no continue-on-error: a failed proposition fails the job
+            "name: Gate and preserve the suite observation", observed, shared,
+            "        with:", "          stage: gate", f"          observation: {out}",
+            "          scope: ${{ github.run_id }}/attempt-${{ github.run_attempt }}/py3.15",
+            # Not junit-* and not under reports/: the collector's expected reports stay exact.
+            "          artifact: sentinel-py3.15"])
+        self.assertEqual(job.count(shared), 2)
+        self.assertNotIn("path: .test-deps/sentinel/", job)
+        self.assertNotIn(f"path: {deps}/", job)
         self.assertTrue(raw.startswith("name: Preserve JUnit report\n        if: always()\n"))
-        providers = {}
-        for step in steps[:run]:
-            if f"          path: {deps}/" in step:
-                providers[step.split("          repository: ", 1)[1].splitlines()[0]] = step
-        self.assertEqual(sorted(providers), [f"myon-bioinformatics/{name}" for name in (
-            "Err-o-RoadRunner", "NagoyAction", "ONTO", "PythDRagoras", "SakAnalytics")])
-        for step in providers.values():  # 🔁 own sources follow main; only the files the two commands load
-            for expected in ("          ref: main", "          sparse-checkout: |", "          sparse-checkout-cone-mode: false",
-                             "          persist-credentials: false"):
-                self.assertIn(expected, step.splitlines())
 
     def test_suite_runs_under_the_sentinel_and_its_propositions_gate_the_job(self):
         job = job_text(".github/workflows/ci.yml", "test")
         self._assert_sentinel_gate(job)
-        self.assertIn(".test-deps/", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+        self.assertIn("build/", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
         self.assertIn("timeout-minutes: 30", job)
-        gate_if = ("      - name: Gate the suite observation on its declared propositions\n"
-                   "        if: ${{ !cancelled() && hashFiles('.test-deps/sentinel-report/sentinel-facts.json') != '' }}")
+        gate_if = ("      - name: Gate and preserve the suite observation\n"
+                   "        if: ${{ !cancelled() && hashFiles('build/sentinel/sentinel-facts.json') != '' }}")
         for old, new in (
                 (' --require "not_hung=hung == false"', ""),
                 ("run --timeout 300 --summary", "run --timeout 300 --summary --exit-mode signal"),
                 (gate_if, gate_if.replace("!cancelled() && ", "")),
-                ("--observation run=.test-deps/sentinel-report/sentinel-facts.json", "--observation run=reports/other.json"),
-                ("name: sentinel-py3.15", "name: junit-sentinel-py3.15"),
-                ("path: .test-deps/sentinel-report/\n", "path: reports/sentinel/\n"),
+                (gate_if, gate_if + "\n        continue-on-error: true"),
+                ("observation: build/sentinel\n", "observation: reports/sentinel\n"),
+                ("artifact: sentinel-py3.15", "artifact: junit-sentinel-py3.15"),
                 ("--junitxml reports/junit.xml\n      # The fleet", "--junitxml reports/junit.xml || true\n      # The fleet"),
                 ("      - wait: fleet-tests\n", ""),
-                ("repository: myon-bioinformatics/PythDRagoras\n          ref: main", "repository: myon-bioinformatics/PythDRagoras\n          ref: v1")):
+                ("stage: fetch", "stage: fetch\n          path: .deps"),
+                ("actions/sentinel@main\n        with:\n          stage: fetch",
+                 "actions/sentinel@v1\n        with:\n          stage: fetch"),
+                ("actions/sentinel@main\n        with:\n          stage: gate",
+                 "actions/sentinel@v1\n        with:\n          stage: gate")):
             with self.subTest(broken=new or old):
                 mutated = job.replace(old, new)
                 self.assertNotEqual(job, mutated)
