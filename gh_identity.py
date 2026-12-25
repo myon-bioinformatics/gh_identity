@@ -243,8 +243,11 @@ def _gh(method,path,payload=None,timeout=30,mutating=False):
  try:return json.loads(raw.decode("utf-8"))
  except (UnicodeError,json.JSONDecodeError) as e:raise Error("invalid_json",mutating) from e
 
+def _api_headers():
+ return {"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"gh_identity/0.1"}
+
 def _url(method,path,payload=None,timeout=30,mutating=False):
- headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"gh_identity/0.1"}
+ headers=_api_headers()
  if token():headers["Authorization"]="Bearer "+token()
  budget=_BUDGET.get()
  spec={"url":API+"/"+path.lstrip("/"),"method":method,"payload":payload,"headers":headers,
@@ -2171,6 +2174,12 @@ def step_url_from_jobs(observation,job_id,step_number,line=None):
  if len(matches)!=1:raise Error("ambiguous_step_identity")
  return step_url(r,run_id,job_id,step_number,line)
 
+def _transport_error(exc):
+    """operation_timeout for a timeout (direct or wrapped in URLError), else transport_error."""
+    timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+    return Error("operation_timeout" if timed_out else "transport_error")
+
+
 class _NoLogRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -2302,13 +2311,8 @@ def _read_job_log(spec, opener=None):
             response = opener.open(req, timeout=remaining())
         except urllib.error.HTTPError as exc:
             response = exc
-        except urllib.error.URLError as exc:
-            code = "operation_timeout" if isinstance(exc.reason, TimeoutError) else "transport_error"
-            raise Error(code) from None
-        except TimeoutError:
-            raise Error("operation_timeout") from None
-        except (OSError, http.client.HTTPException):
-            raise Error("transport_error") from None
+        except (OSError, http.client.HTTPException) as exc:
+            raise _transport_error(exc) from None
         with contextlib.closing(response):
             remaining()
             status = response.getcode()
@@ -2444,7 +2448,7 @@ def _download_job_log(path, *, max_bytes, redact, transport, timeout, binary=Fal
     budget = _BUDGET.get()
     deadline = min(budget.deadline, time.monotonic() + timeout)
     credential, source = _job_log_credential(transport, min(timeout, budget.remaining()))
-    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "gh_identity/0.1"}
+    headers = _api_headers()
     if credential:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,8192}", credential):
             raise Error("invalid_authentication_response")
@@ -4948,13 +4952,8 @@ def _public_github_get(url, *, timeout=30, max_bytes=8 * 1024 * 1024, accept="*/
             data = response.read(max_bytes + 1)
     except urllib.error.HTTPError as exc:
         raise status_error(exc.code) from None
-    except urllib.error.URLError as exc:
-        code = "operation_timeout" if isinstance(exc.reason, TimeoutError) else "transport_error"
-        raise Error(code) from None
-    except TimeoutError:
-        raise Error("operation_timeout") from None
-    except OSError:
-        raise Error("transport_error") from None
+    except OSError as exc:
+        raise _transport_error(exc) from None
     if len(data) > max_bytes:
         raise Error("file_too_large")
     budget = _BUDGET.get()
@@ -5690,6 +5689,10 @@ def _upstream(root):
     return _git_decode(raw).strip() if code == 0 else None
 
 
+def _error_text(error):
+    return str(getattr(error, "code", "")) or str(error)  # an Error's code, else the message
+
+
 def fleet_status(roots, *, fix_tracking=False, write=False, remote="origin", timeout=120):
     """Branch, upstream ahead/behind and local changes of each clone (local; fetch only to fix tracking).
 
@@ -5808,7 +5811,7 @@ def fleet_checks(roots, *, ignore=FLEET_IGNORE, steps=False, transport="auto", t
             if steps:
                 _enrich_failed_checks(full, row["failed"], transport, timeout)
         except (GitInspectionError, ValueError, Error) as error:
-            row.update(state="error", error=str(getattr(error, "code", "")) or str(error))
+            row.update(state="error", error=_error_text(error))
         rows.append(row)
     states = {r["state"] for r in rows}
     state = "error" if "error" in states else "failed" if "failed" in states else "pending" if states - {"green"} else "green"
@@ -5888,7 +5891,7 @@ def pr_checks(tokens, *, owner=None, ignore=PR_CHECKS_IGNORE, wait=0, interval=3
             shas[(r, n)] = pr(r, n, transport=transport, timeout=timeout)["head_sha"]
             rows.append({"repository": r, "number": n, "head_sha": shas[(r, n)], "state": "pending"})
         except (ValueError, Error) as error:
-            rows.append({"repository": r, "number": n, "state": "error", "error": str(getattr(error, "code", "")) or str(error)})
+            rows.append({"repository": r, "number": n, "state": "error", "error": _error_text(error)})
     polls = 0
     while True:
         polls += 1
@@ -5898,7 +5901,7 @@ def pr_checks(tokens, *, owner=None, ignore=PR_CHECKS_IGNORE, wait=0, interval=3
             try:
                 rows[i] = _pr_checks_row(row["repository"], row["number"], row["head_sha"], pattern, show, transport, timeout, steps=steps)
             except (ValueError, Error) as error:
-                rows[i] = {**row, "state": "error", "error": str(getattr(error, "code", "")) or str(error)}
+                rows[i] = {**row, "state": "error", "error": _error_text(error)}
         elapsed = clock() - start
         if not any(r["state"] == "pending" for r in rows) or elapsed + interval > wait:
             break
@@ -5952,7 +5955,7 @@ def fleet_pr(roots, title, body, *, base="main", draft=False, write=False, trans
                 row.update(status="verified" if made.get("number") else "verification_mismatch",
                            number=made.get("number"), url=made.get("html_url"))
         except (GitInspectionError, ValueError, Error) as error:
-            row.update(status="error", error=str(getattr(error, "code", "")) or str(error))
+            row.update(status="error", error=_error_text(error))
         rows.append(row)
     ok = all(r["status"] in ("planned", "already_exists", "verified") for r in rows)
     return {"schema": "gh-identity-fleet-pr/1", "status": "verified" if write and ok else "planned" if ok else "error",
