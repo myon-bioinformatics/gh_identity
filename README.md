@@ -510,7 +510,7 @@ See the [GitHub search contract](https://docs.github.com/en/rest/search/search#s
 ### Full-response CLI replay
 
 Six recorded public PR/Issue/commit REST responses are retained under
-`content_snapshots` in `tests/fixtures.json` (full returned JSON text, with provenance
+`content_snapshots` in `tests/fixtures.toon` (full returned JSON text, with provenance
 under `_about`). `python -m pytest tests/test_content.py -k recorded_public_content`
 compares full and body-selected CLI output against their exact body strings, one
 case per response (POSIX). A temporary recorded `gh` executable supplies the saved
@@ -592,7 +592,7 @@ leading/trailing newlines instead of trimming them as block boundaries.
 
 Live-browser DOM evidence now exists for two code blocks in the public GHI
 README file preview, captured once on 2026-10-09. See
-`browser_dom/file-code` in `tests/fixtures.json` and `tests/test_content.py`.
+`browser_dom/file-code` in `tests/fixtures.toon` and `tests/test_content.py`.
 The saved `outerHTML` includes actual nested GitHub syntax-highlight spans;
 CLI extraction is compared exactly with the browser's recorded `innerText`.
 No repeated network access is needed for replay. Scope is these two observed
@@ -621,7 +621,7 @@ Its text/order is compared after whitespace normalization, explicitly excluding
 browser-generated list markers and layout spacing from that claim.
 
 Additional live DOM probes outside GitHub (2026-10-09) are in
-`browser_dom/simple-sites` in `tests/fixtures.json`. Abe Hiroshi's official top page
+`browser_dom/simple-sites` in `tests/fixtures.toon`. Abe Hiroshi's official top page
 uses Shift_JIS (observed `document.characterSet`), legacy font/table layout and
 an entry frameset referring to `menu.htm` and `top.htm`. The child heading was
 captured from the observed `top.htm` reference. Browser-serialized DOM is already
@@ -639,7 +639,7 @@ specific tag patterns, not complete extraction or CSS fidelity for either site.
 Global-site variation: small live Google company-info and Apple accessibility DOM
 captures (2026-10-09) now cover colored inline spans with U+200B zero-width spaces,
 a nested card with decorative SVG, and a paragraph with NBSP and JSON-valued data
-attributes. See `browser_dom/global-sites` in `tests/fixtures.json` and `tests/test_content.py`. The CLI is
+attributes. See `browser_dom/global-sites` in `tests/fixtures.toon` and `tests/test_content.py`. The CLI is
 exercised against saved fragments without repeat HTTP access. Google inline text
 matches exactly and retains U+200B. Card/Apple comparisons explicitly normalize
 whitespace: GHI collapses NBSP outside pre, so these are not byte-exact browser
@@ -1489,7 +1489,7 @@ remain separate from thread node IDs. None of the other Issue #20 checkboxes is
 completed by this feature. Guarded workflow dispatch/other writes remain outside
 this read-only slice (those writes were tracked in Issue #2, which is now closed).
 
-Fixtures under `review_observations/responses` in `tests/fixtures.json` are synthetic offline contracts,
+Fixtures under `review_observations/responses` in `tests/fixtures.toon` are synthetic offline contracts,
 not live captures or validation of particular gh versions. The existing CI tests
 these cases with pytest/JUnit on the latest stable Python (`3.x`).
 
@@ -1656,7 +1656,8 @@ One file per purpose; cross-repository observation is the largest.
 
 `tests/conftest.py` holds the shared helpers (`ROOT`, `SHA`, `FIXTURES`, `_git`,
 `_git_tester`); request doubles come from `gh_identity.request_stub({path: value}, calls)`.
-`tests/fixtures.json` is the single data file (recorded and synthetic observations,
+`tests/fixtures.toon` is the single data file (📜 TOON original, read with the vendored Ironmate
+`parse_toon` in `vendor/json_structure.py`; recorded and synthetic observations,
 provenance under `_about`); HTML fixtures are built in Python. Select an area with
 `-k`, e.g. `python -m pytest tests/test_fleet.py -k subtree`.
 

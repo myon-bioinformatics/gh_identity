@@ -3,14 +3,17 @@
 test_core.py stays stdlib-only (CI also runs it under `python -S`), so it does not import this.
 Request doubles live in gh_identity itself: `request_stub({path: value}, calls)`.
 """
-import json, subprocess
+import subprocess
 from pathlib import Path
+
+from scripts.cli_support import cli_args
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
-# Recorded and synthetic observations (browser DOM captures, REST responses, job logs, ...).
+# 📜 Recorded and synthetic observations (browser DOM captures, REST responses, job logs, ...), TOON original.
 # Each key's provenance is under "_about"; nothing here is a credential or a live fetch.
-FIXTURES = json.loads((Path(__file__).parent / "fixtures.json").read_text(encoding="utf-8"))
+_json_structure = cli_args.load_vendored("gh_identity_json_structure", ROOT / "vendor/json_structure.py")
+FIXTURES = _json_structure.parse_toon((Path(__file__).parent / "fixtures.toon").read_text(encoding="utf-8"))
 
 
 def _git(root, *args, env=None):
