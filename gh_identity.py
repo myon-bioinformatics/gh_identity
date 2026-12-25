@@ -2480,6 +2480,34 @@ def _download_job_log(path, *, max_bytes, redact, transport, timeout, binary=Fal
     return {**result, "transport": "urllib", "credential_source": source}
 
 
+def _job_log_scope(r, run_id, attempt, redact, transport, timeout):
+    """Shared start of the job-log readers: transport, redactions, one deadline, the run's identity and its jobs.
+
+    attempt=None accepts the run's latest attempt; otherwise the observed attempt must match it.
+    """
+    if transport not in ("auto", "gh", "urllib"):
+        raise ValueError("bad transport")
+    redact = _log_redactions(redact)
+    budget = _BUDGET.get()
+    deadline = min(budget.deadline, time.monotonic() + timeout)
+    def remaining():
+        left = min(budget.remaining(), deadline - time.monotonic())
+        if left <= 0:
+            budget.fail("operation_timeout")
+        return left
+    observed_run = run(r, run_id, attempt=attempt, transport=transport, timeout=remaining())
+    actual_attempt = observed_run.get("attempt")
+    sha = observed_run.get("head_sha")
+    if (type(observed_run.get("run_id")) is not int or observed_run["run_id"] != run_id
+            or type(actual_attempt) is not int or actual_attempt < 1
+            or (attempt is not None and actual_attempt != attempt)
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)):
+        raise Error("invalid_run_identity")
+    observation = jobs(r, run_id, attempt=actual_attempt, transport=transport, timeout=remaining())
+    encoded = "/".join(urllib.parse.quote(part, safe="") for part in r.split("/"))
+    return redact, remaining, observed_run, sha, observation, encoded
+
+
 def job_log(r, run_id, job_id, *, attempt, max_bytes=1_000_000, redact=(), transport="auto", timeout=30):
     """Read a completed job's complete, redacted log under exact attempt identity.
 
@@ -2492,23 +2520,7 @@ def job_log(r, run_id, job_id, *, attempt, max_bytes=1_000_000, redact=(), trans
     attempt = _positive_identifier(attempt, "attempt")
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("max_bytes must be a positive integer")
-    if transport not in ("auto", "gh", "urllib"):
-        raise ValueError("bad transport")
-    redact = _log_redactions(redact)
-    budget = _BUDGET.get()
-    deadline = min(budget.deadline, time.monotonic() + timeout)
-    def remaining():
-        left = min(budget.remaining(), deadline - time.monotonic())
-        if left <= 0:
-            budget.fail("operation_timeout")
-        return left
-    observed_run = run(r, run_id, attempt=attempt, transport=transport, timeout=remaining())
-    sha = observed_run.get("head_sha")
-    if (type(observed_run.get("run_id")) is not int or observed_run["run_id"] != run_id
-            or type(observed_run.get("attempt")) is not int or observed_run["attempt"] != attempt
-            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)):
-        raise Error("invalid_run_identity")
-    observation = jobs(r, run_id, attempt=attempt, transport=transport, timeout=remaining())
+    redact, remaining, _, sha, observation, encoded = _job_log_scope(r, run_id, attempt, redact, transport, timeout)
     selected = [job for job in observation["jobs"] if job["job_id"] == job_id]
     if not selected:
         raise Error("job_not_found")
@@ -2522,7 +2534,6 @@ def job_log(r, run_id, job_id, *, attempt, max_bytes=1_000_000, redact=(), trans
         if type(step["number"]) is not int or step["number"] < 1:
             raise Error("invalid_step_identity")
         step_urls.append({"number": step["number"], "url": step_url_from_jobs(observation, job_id, step["number"])})
-    encoded = "/".join(urllib.parse.quote(part, safe="") for part in r.split("/"))
     result = _download_job_log(f"repos/{encoded}/actions/jobs/{job_id}/logs", max_bytes=max_bytes,
                                redact=redact, transport=transport, timeout=remaining())
     remaining()
@@ -2544,28 +2555,11 @@ def failed_job_logs(r, run_id, *, attempt=None, max_jobs=5, max_bytes=200_000, t
         raise ValueError("max_bytes must be a positive integer")
     if type(tail_lines) is not int or tail_lines < 1:
         raise ValueError("tail_lines must be a positive integer")
-    if transport not in ("auto", "gh", "urllib"):
-        raise ValueError("bad transport")
-    redact = _log_redactions(redact)
-    budget = _BUDGET.get()
-    deadline = min(budget.deadline, time.monotonic() + timeout)
-    def remaining():
-        left = min(budget.remaining(), deadline - time.monotonic())
-        if left <= 0:
-            budget.fail("operation_timeout")
-        return left
-    observed_run = run(r, run_id, attempt=attempt, transport=transport, timeout=remaining())
-    actual_attempt = observed_run.get("attempt")
-    sha = observed_run.get("head_sha")
-    if (type(observed_run.get("run_id")) is not int or observed_run["run_id"] != run_id
-            or type(actual_attempt) is not int or actual_attempt < 1
-            or (attempt is not None and actual_attempt != attempt)
-            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)):
-        raise Error("invalid_run_identity")
-    observation = jobs(r, run_id, attempt=actual_attempt, transport=transport, timeout=remaining())
+    redact, remaining, observed_run, sha, observation, encoded = _job_log_scope(
+        r, run_id, attempt, redact, transport, timeout)
+    actual_attempt = observed_run["attempt"]
     bad = {"failure", "timed_out", "cancelled", "startup_failure", "action_required"}
     failed = [j for j in observation["jobs"] if j.get("status") == "completed" and j.get("conclusion") in bad]
-    encoded = "/".join(urllib.parse.quote(part, safe="") for part in r.split("/"))
     out_jobs = []
     for job in failed[:max_jobs]:
         jid = job["job_id"]
@@ -2756,16 +2750,6 @@ def _log_redact_env(names):
             raise ValueError("redaction environment variable must be set and nonempty")
         values.append(os.environ[name])
     return values
-
-
-def gh_help(*parts,timeout=15):
- if not gh_available():raise Error("gh_not_found")
- env=os.environ.copy();env.update(GH_PROMPT_DISABLED="1",GH_PAGER="cat");env.pop("GH_REPO",None)
- try:p=subprocess.run(["gh","help",*parts],capture_output=True,text=True,encoding="utf-8",timeout=timeout,env=env)
- except OSError as e:raise Error("process_error") from e
- if p.returncode:raise Error("gh_failed")
- return p.stdout
-
 
 
 # ---------------------------------------------------------------------------
@@ -4951,27 +4935,19 @@ _PUBLIC_ATOM_COMMIT = re.compile(
 
 def _public_github_get(url, *, timeout=30, max_bytes=8 * 1024 * 1024, accept="*/*"):
     """GET a public github.com or raw.githubusercontent.com URL (no token)."""
+    def status_error(status):
+        return Error("not_found_or_inaccessible" if status == 404 else "rate_limit" if status == 429
+                     else "permission_or_rate_limit" if status in (401, 403)
+                     else "server_error" if status >= 500 else "invalid_response")
     req = urllib.request.Request(url, headers={"User-Agent": "gh_identity/0.1", "Accept": accept})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             status = response.getcode()
-            if status == 404:
-                raise Error("not_found_or_inaccessible")
-            if status == 429:
-                raise Error("rate_limit")
-            if status in (401, 403):
-                raise Error("permission_or_rate_limit")
             if status != 200:
-                raise Error("server_error" if status >= 500 else "invalid_response")
+                raise status_error(status)
             data = response.read(max_bytes + 1)
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise Error("not_found_or_inaccessible") from None
-        if exc.code == 429:
-            raise Error("rate_limit") from None
-        if exc.code in (401, 403):
-            raise Error("permission_or_rate_limit") from None
-        raise Error("server_error" if exc.code >= 500 else "invalid_response") from None
+        raise status_error(exc.code) from None
     except urllib.error.URLError as exc:
         code = "operation_timeout" if isinstance(exc.reason, TimeoutError) else "transport_error"
         raise Error(code) from None
