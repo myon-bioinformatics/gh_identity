@@ -6708,22 +6708,6 @@ def _exact_open(repository, commit, *, branch, remote, remote_base, git_runner, 
         return _exact_observe(git, remote, commit, branch)
 
 
-def _exact_parent_count(repository, sha, *, remote, remote_base, git_runner, timeout):
-    """Parent count via ``git cat-file -p`` (exact mode). None when the object cannot be read."""
-    remote = _remote_for(repository, remote, remote_base)
-    if git_runner is None:
-        git_runner = lambda args, cwd: _default_git_runner(args, cwd, timeout=timeout)
-    if not callable(git_runner):
-        raise TypeError("git_runner must be callable")
-    with _exact_git(git_runner) as git:
-        if not _exact_has_commit(git, remote, sha):
-            return None
-        code, text = git("cat-file", "-p", sha)
-        if code != 0:
-            return None
-        return _parent_count_text(text)
-
-
 def _api_parent_count(repository, sha, *, transport, timeout):
     """Parent count from the commits API. None when the commit is missing or the body has no parent list."""
     try:

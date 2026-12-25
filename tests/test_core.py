@@ -1541,16 +1541,13 @@ def test_exact_git_failure_modes():
     found = DispatchGit(cat_e=(1, b""), rev=(0, b"dddddddddddddddddddddddddddddddddddddddd\n"))
     # sha fetch succeeds (default), object was absent, commit is not on the listed line
     assert g.first_parent_check("me/a", M3, exact=True, git_runner=found)["contains"] is False
-    assert g._exact_parent_count("me/a", M3, remote="https://github.com/me/a", remote_base="https://github.com/",
-                                 git_runner=DispatchGit(cat_p=(0, b"tree t\nparent a\nparent b\nparent c\n\n")),
-                                 timeout=30) == 3
-    assert g._exact_parent_count("me/a", M3, remote=None, remote_base="https://github.com/",
-                                 git_runner=DispatchGit(cat_e=(1, b""), fetch=(1, b"")), timeout=30) is None
-    assert g._exact_parent_count("me/a", M3, remote="https://github.com/me/a", remote_base="https://github.com/",
-                                 git_runner=DispatchGit(cat_p=(1, b"")), timeout=30) is None
-    with pytest.raises(TypeError):
-        g._exact_parent_count("me/a", M3, remote="https://github.com/me/a", remote_base="https://github.com/",
-                              git_runner=object(), timeout=30)
+    def no_pulls(method, path, **kw):
+        if path.endswith("/pulls?per_page=100"):
+            return []
+        raise g.Error("not_found_or_inaccessible")
+    with g.request_stub(no_pulls):
+        unreadable = g.commit_classify("me/a", M3, exact=True, git_runner=DispatchGit(cat_p=(1, b"")))
+    assert unreadable["parent_count"] is None and unreadable["kind"] == "unknown"
 
 
 def _page(n=100):
@@ -1652,8 +1649,6 @@ def test_commit_classify_exact_local_and_missing_default(tmp_path):
     with g.request_stub(pulls):
         missing = g.commit_classify("me/a", "ab" * 20, exact=True, remote=str(up), branch="main")
     assert missing["on_first_parent"] is False and missing["parent_count"] is None and missing["kind"] == "unknown"
-    assert g._exact_parent_count("me/a", merge, remote=str(up), remote_base="https://github.com/",
-                                 git_runner=None, timeout=30) == 2
 
     def no_default(method, path, **kw):
         if path == "repos/me/a":
