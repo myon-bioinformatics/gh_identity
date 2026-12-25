@@ -4204,10 +4204,7 @@ class ScriptsDescribeThemselves(unittest.TestCase):
         fleet.check_ci(fleet.repo_root(__file__))
 
     def test_root_scripts_import_only_the_standard_library(self):
-        root = fleet.repo_root(__file__)
-        for path in sorted(root.glob("*.py")):
-            if path.name != "conftest.py":
-                fleet.check_imports(root, path.name)
+        fleet.check_imports(fleet.repo_root(__file__), "*.py")
 
     def test_no_top_level_vendor_package_imports(self):
         # 📦 vendored modules load by path under a repo-unique name (cli_args README: Loading a vendored copy)
