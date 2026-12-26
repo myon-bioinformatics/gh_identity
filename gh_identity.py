@@ -4944,19 +4944,39 @@ def _public_github_get(url, *, timeout=30, max_bytes=8 * 1024 * 1024, accept="*/
                      else "permission_or_rate_limit" if status in (401, 403)
                      else "server_error" if status >= 500 else "invalid_response")
     req = urllib.request.Request(url, headers={"User-Agent": "gh_identity/0.1", "Accept": accept})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            status = response.getcode()
-            if status != 200:
-                raise status_error(status)
-            data = response.read(max_bytes + 1)
-    except urllib.error.HTTPError as exc:
-        raise status_error(exc.code) from None
-    except OSError as exc:
-        raise _transport_error(exc) from None
+    budget = _BUDGET.get()
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be positive and finite")
+    deadline = time.monotonic() + timeout
+    if budget is not None:
+        deadline = min(deadline, budget.deadline)
+    for delay in (0.25, 0.5, None):
+        if budget is not None:
+            budget.remaining()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Error("operation_timeout")
+        try:
+            with urllib.request.urlopen(req, timeout=left) as response:
+                status = response.getcode()
+                if status != 200:
+                    raise status_error(status)
+                data = response.read(max_bytes + 1)
+            break
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            retry_after = exc.headers.get("Retry-After") if exc.headers is not None else None
+            exc.close()
+            if (status not in (500, 502, 503, 504) or delay is None or retry_after is not None
+                    or deadline - time.monotonic() <= delay):
+                raise status_error(status) from None
+            time.sleep(delay)
+        except OSError as exc:
+            raise _transport_error(exc) from None
     if len(data) > max_bytes:
         raise Error("file_too_large")
-    budget = _BUDGET.get()
+    if time.monotonic() >= deadline:
+        raise Error("operation_timeout")
     if budget is not None:
         budget.charge("bytes", len(data))
     return data

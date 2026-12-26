@@ -1162,13 +1162,59 @@ def _http_error(code):
     (429, "rate_limit"),
     (500, "server_error"),
     (502, "server_error"),
+    (503, "server_error"),
+    (504, "server_error"),
+    (501, "server_error"),
     (418, "invalid_response"),
 ])
 def test_public_github_get_http_status_mapping(status, expected):
-    with patch("urllib.request.urlopen", side_effect=_http_error(status)):
+    with patch("urllib.request.urlopen", side_effect=_http_error(status)) as get, patch.object(g.time, "sleep") as sleep:
         with pytest.raises(g.Error) as exc:
             g._public_github_get("https://github.com/o/r/commits/main.atom")
     assert exc.value.code == expected
+    assert get.call_count == (3 if status in (500, 502, 503, 504) else 1)
+    assert [call.args[0] for call in sleep.call_args_list] == ([0.25, 0.5] if get.call_count == 3 else [])
+
+
+@pytest.mark.usefixtures('no_live_http')
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_public_github_get_recovers_without_double_charging(status):
+    error = _http_error(status)
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.getcode.return_value = 200
+    response.read.return_value = b"ok"
+    with patch("urllib.request.urlopen", side_effect=[error, response]) as get, patch.object(g.time, "sleep") as sleep:
+        with g.operation(max_bytes=2):
+            assert g._public_github_get("https://raw.githubusercontent.com/o/r/sha/f") == b"ok"
+            assert g._BUDGET.get().bytes == 2
+    assert get.call_count == 2
+    assert all(call.args[0].get_header("Authorization") is None for call in get.call_args_list)
+    assert error.fp.closed
+    sleep.assert_called_once_with(0.25)
+
+
+@pytest.mark.usefixtures('no_live_http')
+def test_public_github_get_does_not_retry_retry_after():
+    error = _http_error(503)
+    error.headers["Retry-After"] = "60"
+    with patch("urllib.request.urlopen", side_effect=error) as get, patch.object(g.time, "sleep") as sleep:
+        with pytest.raises(g.Error, match="server_error"):
+            g._public_github_get("https://github.com/o/r/commits/main.atom")
+    assert get.call_count == 1
+    sleep.assert_not_called()
+
+
+@pytest.mark.usefixtures('no_live_http')
+@pytest.mark.parametrize("outer,inner", [(0.1, 30), (30, 0.1)])
+def test_public_github_get_retries_share_deadlines(outer, inner):
+    with patch.object(g.time, "monotonic", return_value=1.0), patch("urllib.request.urlopen", side_effect=_http_error(503)) as get, patch.object(g.time, "sleep") as sleep:
+        with g.operation(timeout=outer):
+            with pytest.raises(g.Error, match="server_error"):
+                g._public_github_get("https://github.com/o/r/commits/main.atom", timeout=inner)
+    assert get.call_count == 1
+    assert 0 < get.call_args.kwargs["timeout"] <= 0.101
+    sleep.assert_not_called()
 
 
 @pytest.mark.usefixtures('no_live_http')
