@@ -1173,6 +1173,7 @@ def test_public_github_get_http_status_mapping(status, expected):
             g._public_github_get("https://github.com/o/r/commits/main.atom")
     assert exc.value.code == expected
     assert get.call_count == (3 if status in (500, 502, 503, 504) else 1)
+    assert str(exc.value) == f"{expected}: GET https://github.com/o/r/commits/main.atom HTTP {status} attempts={get.call_count}"
     assert [call.args[0] for call in sleep.call_args_list] == ([0.25, 0.5] if get.call_count == 3 else [])
 
 
@@ -1201,6 +1202,64 @@ def test_public_github_get_does_not_retry_retry_after():
     with patch("urllib.request.urlopen", side_effect=error) as get, patch.object(g.time, "sleep") as sleep:
         with pytest.raises(g.Error, match="server_error"):
             g._public_github_get("https://github.com/o/r/commits/main.atom")
+    assert get.call_count == 1
+    sleep.assert_not_called()
+
+
+@pytest.mark.usefixtures('no_live_http')
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@pytest.mark.parametrize("header,delay", [("0", 0.25), ("1", 1), ("2", 2), ("Thu, 01 Jan 1970 00:00:01 GMT", 1)])
+def test_public_github_get_short_retry_after_recovers(status, header, delay):
+    error = _http_error(status)
+    error.headers["Retry-After"] = header
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.getcode.return_value = 200
+    response.read.return_value = b"ok"
+    with patch.object(g.time, "time", return_value=0), patch("urllib.request.urlopen", side_effect=[error, response]) as get, patch.object(g.time, "sleep") as sleep:
+        with g.operation(max_bytes=2):
+            assert g.public_github_raw_bytes("o/r", "module.py", "a"*40) == b"ok"
+            assert g._BUDGET.get().bytes == 2
+    assert get.call_count == 2 and error.fp.closed
+    sleep.assert_called_once_with(delay)
+
+
+@pytest.mark.usefixtures('no_live_http')
+@pytest.mark.parametrize("status,header", [(503, "3"), (503, "60"), (503, "invalid"), (503, "-1"),
+                                            (503, "Thu, 01 Jan 1970 00:01:00 GMT"), (403, "0"), (429, "1")])
+def test_public_github_get_does_not_retry_long_or_invalid_hint_or_rate_limit(status, header):
+    error = _http_error(status)
+    error.headers["Retry-After"] = header
+    with patch.object(g.time, "time", return_value=0), patch("urllib.request.urlopen", side_effect=error) as get, patch.object(g.time, "sleep") as sleep:
+        with pytest.raises(g.Error) as exc:
+            g._public_github_get("https://raw.githubusercontent.com/o/r/sha/f")
+    assert get.call_count == 1 and error.fp.closed
+    assert f"HTTP {status} attempts=1" in str(exc.value)
+    sleep.assert_not_called()
+
+
+@pytest.mark.usefixtures('no_live_http')
+def test_public_github_get_retry_after_exhausted_with_safe_url_and_attempt_count():
+    errors = [_http_error(503) for _ in range(3)]
+    for error in errors:
+        error.headers["Retry-After"] = "1"
+    with patch("urllib.request.urlopen", side_effect=errors) as get, patch.object(g.time, "sleep") as sleep:
+        with pytest.raises(g.Error) as exc:
+            g._public_github_get("https://secret-user:secret-pass@raw.githubusercontent.com/o/r/sha/f?token=secret-query#secret-fragment")
+    assert exc.value.code == "server_error"
+    assert str(exc.value) == "server_error: GET https://raw.githubusercontent.com/o/r/sha/f HTTP 503 attempts=3"
+    assert get.call_count == 3 and [c.args[0] for c in sleep.call_args_list] == [1, 1]
+    assert all(error.fp.closed for error in errors)
+
+
+@pytest.mark.usefixtures('no_live_http')
+def test_public_github_get_short_retry_after_cannot_exceed_budget():
+    error = _http_error(503)
+    error.headers["Retry-After"] = "2"
+    with patch.object(g.time, "monotonic", return_value=1.0), patch("urllib.request.urlopen", side_effect=error) as get, patch.object(g.time, "sleep") as sleep:
+        with g.operation(timeout=1):
+            with pytest.raises(g.Error, match="HTTP 503 attempts=1"):
+                g._public_github_get("https://raw.githubusercontent.com/o/r/sha/f", timeout=30)
     assert get.call_count == 1
     sleep.assert_not_called()
 

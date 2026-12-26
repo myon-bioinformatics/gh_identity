@@ -402,6 +402,15 @@ collection rows still count. Page/item limits apply to collection helpers;
 response bytes and elapsed time also cover individual requests. `timeout=` sets
 the outer operation deadline, rather than restarting it on each page.
 
+For anonymous public GitHub Atom/raw GETs, HTTP 500/502/503/504 allow at
+most three attempts (default delays 0.25 and 0.5 seconds). A valid short
+`Retry-After` (delta-seconds or HTTP-date, at most two seconds of remaining
+wait) is respected without exceeding the operation deadline; a malformed or
+long hint stops immediately. 401/403/404/429 and other statuses are not
+retried here. Terminal HTTP errors retain the existing `Error.code` but the
+message identifies a bounded public request URL, HTTP status and attempt count;
+credentials, query, fragment and response body are omitted.
+
 ```python
 with GHI.operation(max_pages=20, max_items=2000, max_bytes=2000000, timeout=15):
     checks = GHI.checks_for_sha("OWNER/REPO", sha)
