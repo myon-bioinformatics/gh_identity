@@ -2631,22 +2631,28 @@ def blob(path, data):
 
 
 def _commit(root, files, msg):
+    """Write FILES (name -> text) under ROOT, commit them as the throwaway tester, return HEAD (every subtree section)."""
     for name, text in files.items():
         p = root / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
-    _git(root, "add", "-A")
-    _git(root, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", msg)
+    _git(root, "add", "--", *files)
+    _git_tester(root, "commit", "-q", "-m", msg)
     return _git(root, "rev-parse", "HEAD")
 
 
+def _identity(root):
+    _git(root, "config", "user.email", "t@e")
+    _git(root, "config", "user.name", "t")
+
+
 @pytest.fixture
-def world_subtree_push_guards(tmp_path):
+def world_subtree(tmp_path):
+    """mono (main: sub/a.py, top.py; tester identity configured) and an empty bare child.git (trunk)."""
     mono = tmp_path / "mono"
     mono.mkdir()
     _git(mono, "init", "-q", "-b", "main")
-    _git(mono, "config", "user.email", "t@e")
-    _git(mono, "config", "user.name", "t")
+    _identity(mono)
     _commit(mono, {"sub/a.py": "a = 1\n", "top.py": "x = 1\n"}, "one")
     child = tmp_path / "child.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "trunk", str(child))
@@ -2654,12 +2660,12 @@ def world_subtree_push_guards(tmp_path):
 
 
 @needs_subtree
-def test_push_blocked_when_child_trunk_not_ancestor(world_subtree_push_guards):
-    mono, child = world_subtree_push_guards["mono"], world_subtree_push_guards["child"]
+def test_push_blocked_when_child_trunk_not_ancestor(world_subtree):
+    mono, child = world_subtree["mono"], world_subtree["child"]
     split = g.git_subtree_split(mono, "sub")["sha"]
     _git(mono, "push", "-q", str(child), f"{split}:refs/heads/trunk")
-    work = world_subtree_push_guards["mono"].parent / "work"
-    _git(world_subtree_push_guards["mono"].parent, "clone", "-q", str(child), str(work))
+    work = world_subtree["mono"].parent / "work"
+    _git(world_subtree["mono"].parent, "clone", "-q", str(child), str(work))
     _git(work, "config", "user.email", "t@e")
     _git(work, "config", "user.name", "t")
     _git(work, "checkout", "-q", "trunk")
@@ -2669,8 +2675,8 @@ def test_push_blocked_when_child_trunk_not_ancestor(world_subtree_push_guards):
         g.subtree_sync(mono, "sub", str(child), "sync/new", direction="push", remote_compare_ref="trunk")
 
 
-def test_push_guard_wrapper_reports_isolated_errors(monkeypatch, world_subtree_push_guards):
-    mono, child = world_subtree_push_guards["mono"], world_subtree_push_guards["child"]
+def test_push_guard_wrapper_reports_isolated_errors(monkeypatch, world_subtree):
+    mono, child = world_subtree["mono"], world_subtree["child"]
     seen = []
 
     def isolated(*args, **kwargs):
@@ -2690,9 +2696,9 @@ def _ls_net(root):
 
 
 @needs_subtree
-def test_real_guard_detects_child_only_paths(world_subtree_push_guards):
+def test_real_guard_detects_child_only_paths(world_subtree):
     """The real isolated guard (no mocks): the child trunk has a path the new split dropped."""
-    mono, child = world_subtree_push_guards["mono"], world_subtree_push_guards["child"]
+    mono, child = world_subtree["mono"], world_subtree["child"]
     _commit(mono, {"sub/extra.txt": "x\n"}, "add extra")
     first = g.git_subtree_split(mono, "sub")["sha"]
     _git(mono, "push", "-q", str(child), f"{first}:refs/heads/trunk")
@@ -2708,8 +2714,8 @@ def test_real_guard_detects_child_only_paths(world_subtree_push_guards):
 
 
 @needs_subtree
-def test_real_guard_passes_and_names_ref_on_ancestry_failure(world_subtree_push_guards):
-    mono, child = world_subtree_push_guards["mono"], world_subtree_push_guards["child"]
+def test_real_guard_passes_and_names_ref_on_ancestry_failure(world_subtree):
+    mono, child = world_subtree["mono"], world_subtree["child"]
     first = g.git_subtree_split(mono, "sub")["sha"]
     _git(mono, "push", "-q", str(child), f"{first}:refs/heads/trunk")
     _commit(mono, {"sub/b.py": "b = 1\n"}, "two")
@@ -2721,12 +2727,12 @@ def test_real_guard_passes_and_names_ref_on_ancestry_failure(world_subtree_push_
         g._subtree_push_guards_isolated(mono, str(child), second, first, 60, ref_name="trunk")
 
 
-def test_isolated_guard_failure_branches(world_subtree_push_guards, monkeypatch, tmp_path):
-    mono = world_subtree_push_guards["mono"]
+def test_isolated_guard_failure_branches(world_subtree, monkeypatch, tmp_path):
+    mono = world_subtree["mono"]
     head = _git(mono, "rev-parse", "HEAD")
     for bad in (0, -1, float("inf"), float("nan"), True, "1"):
         with pytest.raises(ValueError, match="timeout"):
-            g._subtree_push_guards_isolated(mono, str(world_subtree_push_guards["child"]), head, head, bad)
+            g._subtree_push_guards_isolated(mono, str(world_subtree["child"]), head, head, bad)
     with pytest.raises(ValueError, match="could not fetch remote ref"):
         g._subtree_push_guards_isolated(mono, str(tmp_path / "missing.git"), head, head, 60)
     real = g._git_run
@@ -2738,7 +2744,7 @@ def test_isolated_guard_failure_branches(world_subtree_push_guards, monkeypatch,
 
     monkeypatch.setattr(g, "_git_run", no_clone)
     with pytest.raises(ValueError, match="could not clone"):
-        g._subtree_push_guards_isolated(mono, str(world_subtree_push_guards["child"]), head, head, 60)
+        g._subtree_push_guards_isolated(mono, str(world_subtree["child"]), head, head, 60)
     monkeypatch.setattr(g, "_git_run", real)
     monkeypatch.setattr(g, "_commit_root_tree", lambda root, commit: None)
     with pytest.raises(ValueError, match="could not resolve trees"):
@@ -2746,10 +2752,10 @@ def test_isolated_guard_failure_branches(world_subtree_push_guards, monkeypatch,
 
 
 @needs_subtree
-def test_push_refuses_branch_created_concurrently_even_as_fast_forward(world_subtree_push_guards, monkeypatch):
+def test_push_refuses_branch_created_concurrently_even_as_fast_forward(world_subtree, monkeypatch):
     """Between the existence check and the push another writer creates the branch at an
     ancestor of the split; without the empty lease the push would fast-forward it."""
-    mono, child = world_subtree_push_guards["mono"], world_subtree_push_guards["child"]
+    mono, child = world_subtree["mono"], world_subtree["child"]
     ancestor = g.git_subtree_split(mono, "sub")["sha"]
     _git(mono, "push", "-q", str(child), f"{ancestor}:refs/heads/trunk")
     _commit(mono, {"sub/b.py": "b = 1\n"}, "two")
@@ -2832,8 +2838,8 @@ def test_history_related_mutation_falls_back_to_shared_shas_only(tmp_path, monke
 
 
 @needs_subtree
-def test_push_tree_gate_called_once_per_write(world_subtree_push_guards, monkeypatch):
-    mono, child = world_subtree_push_guards["mono"], world_subtree_push_guards["child"]
+def test_push_tree_gate_called_once_per_write(world_subtree, monkeypatch):
+    mono, child = world_subtree["mono"], world_subtree["child"]
     calls = []
     real = g._subtree_push_split_tree_gate
 
@@ -2848,7 +2854,7 @@ def test_push_tree_gate_called_once_per_write(world_subtree_push_guards, monkeyp
     assert len(calls) == 1
 
 
-def test_explicit_compare_ref_missing_is_an_error_not_a_fallback(world_subtree_push_guards):
+def test_explicit_compare_ref_missing_is_an_error_not_a_fallback(world_subtree):
     calls = []
 
     def net(args, ok=(0,)):
@@ -2857,19 +2863,19 @@ def test_explicit_compare_ref_missing_is_an_error_not_a_fallback(world_subtree_p
         return ((("1" * 40) + "\t" + ref + "\n").encode() if ref == "refs/heads/main" else b"", False, 0)
 
     with pytest.raises(ValueError, match="remote compare ref release was not found"):
-        g._subtree_push_guards(world_subtree_push_guards["mono"], str(world_subtree_push_guards["child"]), "sub", "2" * 40, "main", net,
+        g._subtree_push_guards(world_subtree["mono"], str(world_subtree["child"]), "sub", "2" * 40, "main", net,
                                compare_ref="release")
     assert calls == ["refs/heads/release"]
 
 
-def test_default_compare_candidates_are_deduplicated(world_subtree_push_guards):
+def test_default_compare_candidates_are_deduplicated(world_subtree):
     calls = []
 
     def net(args, ok=(0,)):
         calls.append(args[-1])
         return b"", False, 2
 
-    out = g._subtree_push_guards(world_subtree_push_guards["mono"], str(world_subtree_push_guards["child"]), "sub", "2" * 40, "main", net)
+    out = g._subtree_push_guards(world_subtree["mono"], str(world_subtree["child"]), "sub", "2" * 40, "main", net)
     assert out["checked_in"] == "ls-remote_only" and out["compare_ref"] is None
     assert calls == ["refs/heads/main", "refs/heads/master", "refs/heads/trunk"]
 
@@ -2971,26 +2977,13 @@ def test_never_passes_ref_changing_options(repo_subtree_split, monkeypatch):
 # Regression: git subtree split can exit 0 with a stale SHA; tree validation must catch it.
 
 
-ENV = ["-c", "user.email=t@e", "-c", "user.name=t"]
-
-
-def _commit_subtree_stale_split(root, files, msg):
-    for name, text in files.items():
-        p = root / name
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    _git(root, "add", "-A")
-    _git(root, *ENV, "commit", "-q", "-m", msg)
-    return _git(root, "rev-parse", "HEAD")
-
-
 @pytest.fixture
 def mono(tmp_path):
     root = tmp_path / "mono"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
-    old = _commit_subtree_stale_split(root, {"sub/a.py": "v1\n", "top.py": "t\n"}, "one")
-    _commit_subtree_stale_split(root, {"sub/a.py": "v2\n"}, "two")
+    old = _commit(root, {"sub/a.py": "v1\n", "top.py": "t\n"}, "one")
+    _commit(root, {"sub/a.py": "v2\n"}, "two")
     return root, old
 
 
@@ -3056,8 +3049,8 @@ def test_tree_check_mutation_breaks_stale_detection(mono, monkeypatch):
 
 
 @needs_subtree
-def test_push_write_refuses_stale_split(world_subtree_stale_split, monkeypatch):
-    mono, child = world_subtree_stale_split["mono"], world_subtree_stale_split["child"]
+def test_push_write_refuses_stale_split(world_subtree, monkeypatch):
+    mono, child = world_subtree["mono"], world_subtree["child"]
     net_calls = []
 
     def fake_split(root, prefix, revision="HEAD", *, timeout=600):
@@ -3121,7 +3114,7 @@ def test_same_tree_unrelated_history_is_subtree_add_required(mono, tmp_path):
     other = tmp_path / "other"
     other.mkdir()
     _git(other, "init", "-q", "-b", "main")
-    _commit_subtree_stale_split(other, {"a.py": "v2\n"}, "independent history")
+    _commit(other, {"a.py": "v2\n"}, "independent history")
     status = g.subtree_sync_status(root, "sub", other)
     assert status["trees_match"] and not status["history_related"]
     assert status["state"] == "subtree_add_required"
@@ -3134,9 +3127,9 @@ def test_same_tree_unrelated_history_is_subtree_add_required(mono, tmp_path):
 
 
 @needs_subtree
-def test_push_revalidates_after_planning_and_never_writes_on_mismatch(world_subtree_stale_split, monkeypatch):
+def test_push_revalidates_after_planning_and_never_writes_on_mismatch(world_subtree, monkeypatch):
     """Planning passes; only the check immediately before push sees the mismatch."""
-    mono, child = world_subtree_stale_split["mono"], world_subtree_stale_split["child"]
+    mono, child = world_subtree["mono"], world_subtree["child"]
     real_check, real_guard, real_run = (g._subtree_split_matches_prefix_tree,
                                        g._subtree_push_guards, g._git_run)
     planning_done, checks, pushes = False, [], []
@@ -3178,7 +3171,7 @@ def test_fallback_preserves_checkout_metadata(mono, tmp_path, monkeypatch, comma
     other = tmp_path / "other"
     other.mkdir()
     _git(other, "init", "-q", "-b", "main")
-    _commit_subtree_stale_split(other, {"a.py": "v2\n"}, "other")
+    _commit(other, {"a.py": "v2\n"}, "other")
     _git(root, "pack-refs", "--all")
     git_dir = Path(_git(root, "rev-parse", "--absolute-git-dir"))
     fetch_head = git_dir / "FETCH_HEAD"
@@ -3222,7 +3215,7 @@ def test_fallback_preserves_checkout_metadata(mono, tmp_path, monkeypatch, comma
 @needs_subtree
 def test_fallback_handles_unreferenced_revision(mono, monkeypatch):
     root, stale_sha = mono
-    source = _commit_subtree_stale_split(root, {"sub/a.py": "unreferenced\n"}, "dangling source")
+    source = _commit(root, {"sub/a.py": "unreferenced\n"}, "dangling source")
     _git(root, "reset", "--hard", "HEAD~1")
     real = g._git_run
 
@@ -3276,32 +3269,9 @@ def test_split_and_fallback_share_timeout_budget(monkeypatch):
     assert result["reason"] == "stale_subtree_split"
 
 
-@pytest.fixture
-def world_subtree_stale_split(tmp_path):
-    mono = tmp_path / "mono"
-    mono.mkdir()
-    _git(mono, "init", "-q", "-b", "main")
-    _git(mono, "config", "user.email", "t@e")
-    _git(mono, "config", "user.name", "t")
-    _commit_subtree_stale_split(mono, {"sub/a.py": "a = 1\n", "top.py": "x = 1\n"}, "one")
-    child = tmp_path / "child.git"
-    _git(tmp_path, "init", "-q", "--bare", "-b", "trunk", str(child))
-    return {"mono": mono, "child": child}
-
-
 # ──── subtree_sync ────────────────────────────────────────────────
 
 # subtree-sync-status / sync-provenance / split-preflight: local, read-only.
-
-
-def _commit_subtree_sync(root, files, msg):
-    for name, text in files.items():
-        p = root / name
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    _git(root, "add", "-A")
-    _git(root, *ENV, "commit", "-q", "-m", msg)
-    return _git(root, "rev-parse", "HEAD")
 
 
 @pytest.fixture
@@ -3309,8 +3279,8 @@ def mono_subtree_sync(tmp_path):
     root = tmp_path / "mono"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
-    _commit_subtree_sync(root, {"sub/a.py": "import os\n", "top.py": "import sub_mod\n"}, "one")
-    _commit_subtree_sync(root, {"sub/b.py": "x = 1\n"}, "two")
+    _commit(root, {"sub/a.py": "import os\n", "top.py": "import sub_mod\n"}, "one")
+    _commit(root, {"sub/b.py": "x = 1\n"}, "two")
     return root
 
 
@@ -3336,8 +3306,8 @@ def test_in_sync_and_read_only(mono_subtree_sync, tmp_path):
 @needs_subtree
 def test_monorepo_ahead(mono_subtree_sync, tmp_path):
     other = _clone_split(mono_subtree_sync, tmp_path)
-    _commit_subtree_sync(mono_subtree_sync, {"sub/c.py": "y = 2\n"}, "three")
-    _commit_subtree_sync(mono_subtree_sync, {"top.py": "z = 3\n"}, "outside only")
+    _commit(mono_subtree_sync, {"sub/c.py": "y = 2\n"}, "three")
+    _commit(mono_subtree_sync, {"top.py": "z = 3\n"}, "outside only")
     out = g.subtree_sync_status(mono_subtree_sync, "sub", other)
     assert out["state"] == "monorepo_ahead" and out["monorepo_ahead"] == 1 and out["other_ahead"] == 0
 
@@ -3345,11 +3315,11 @@ def test_monorepo_ahead(mono_subtree_sync, tmp_path):
 @needs_subtree
 def test_other_ahead_and_other_only_paths(mono_subtree_sync, tmp_path):
     other = _clone_split(mono_subtree_sync, tmp_path)
-    _commit_subtree_sync(other, {"pyproject.toml": "[project]\n"}, "repo-only file")
+    _commit(other, {"pyproject.toml": "[project]\n"}, "repo-only file")
     assert g.subtree_sync_status(mono_subtree_sync, "sub", other)["state"] == "other_ahead"
     out = g.subtree_sync_status(mono_subtree_sync, "sub", other, other_only_paths=["pyproject.toml"])
     assert out["state"] == "in_sync" and out["other_only_ignored"] == 1
-    _commit_subtree_sync(other, {"a.py": "import sys\n"}, "real change")
+    _commit(other, {"a.py": "import sys\n"}, "real change")
     out = g.subtree_sync_status(mono_subtree_sync, "sub", other, other_only_paths=["pyproject.toml"])
     assert out["state"] == "other_ahead" and out["other_ahead"] == 1
 
@@ -3357,13 +3327,13 @@ def test_other_ahead_and_other_only_paths(mono_subtree_sync, tmp_path):
 @needs_subtree
 def test_diverged_and_unrelated(mono_subtree_sync, tmp_path):
     other = _clone_split(mono_subtree_sync, tmp_path)
-    _commit_subtree_sync(other, {"a.py": "1\n"}, "other side")
-    _commit_subtree_sync(mono_subtree_sync, {"sub/a.py": "2\n"}, "mono side")
+    _commit(other, {"a.py": "1\n"}, "other side")
+    _commit(mono_subtree_sync, {"sub/a.py": "2\n"}, "mono side")
     assert g.subtree_sync_status(mono_subtree_sync, "sub", other)["state"] == "diverged"
     alien = tmp_path / "alien"
     alien.mkdir()
     _git(alien, "init", "-q", "-b", "main")
-    _commit_subtree_sync(alien, {"x": "x\n"}, "alien")
+    _commit(alien, {"x": "x\n"}, "alien")
     assert g.subtree_sync_status(mono_subtree_sync, "sub", alien)["state"] == "unrelated"
 
 
@@ -3391,13 +3361,13 @@ def test_provenance_record_and_verify(mono_subtree_sync, tmp_path):
     first = (out / "sync-provenance.json").read_bytes()
     g.write_sync_provenance(g.sync_provenance(mono_subtree_sync, "sub", other, direction="push", generated_at="2026-01-01T00:00:00Z"), out)
     assert (out / "sync-provenance.json").read_bytes() == first
-    _git(other, *ENV, "commit", "-q", "--allow-empty", "-m", "sync\n\n" + rec["trailer"])
+    _git_tester(other, "commit", "-q", "--allow-empty", "-m", "sync\n\n" + rec["trailer"])
     ok = g.verify_sync_provenance(other, "HEAD", monorepo_root=mono_subtree_sync)
     assert ok["ok"] and ok["trailers"][0]["recomputed"] == rec["split_sha"]
     bad = rec["trailer"].replace(rec["split_sha"], "0" * 40)
-    _git(other, *ENV, "commit", "-q", "--allow-empty", "-m", "sync\n\n" + bad)
+    _git_tester(other, "commit", "-q", "--allow-empty", "-m", "sync\n\n" + bad)
     assert g.verify_sync_provenance(other, "HEAD", monorepo_root=mono_subtree_sync)["reason"] == "mismatch"
-    _git(other, *ENV, "commit", "-q", "--allow-empty", "-m", "plain")
+    _git_tester(other, "commit", "-q", "--allow-empty", "-m", "plain")
     assert g.verify_sync_provenance(other, "HEAD")["reason"] == "no_trailer"
 
 
@@ -3407,7 +3377,7 @@ def cross(tmp_path):
     root = tmp_path / "cross"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
-    _commit_subtree_sync(root, {
+    _commit(root, {
         "a/amod.py": "import json\nimport httpx\nfrom bmod import f\nimport sys\nsys.path.insert(0, 'b')\n",
         "a/tests/test_a.py": "import amod\n",
         "b/bmod.py": "from amod import g\nimport sys\nsys.path.insert(0, 'a/')\n",
@@ -3478,32 +3448,10 @@ def test_unavailable_subtree_still_reports_other_head(mono_subtree_sync, monkeyp
 # subtree-sync: plan-only by default, push to a new branch only, pull with verification (offline).
 
 
-def _identity(root):
-    _git(root, "config", "user.email", "t@e")
-    _git(root, "config", "user.name", "t")
-
-
-def _commit_subtree_sync_run(root, files, msg):
-    for name, text in files.items():
-        p = root / name
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    _git(root, "add", "--", *files)
-    _git(root, "commit", "-q", "-m", msg)
-    return _git(root, "rev-parse", "HEAD")
-
-
 @pytest.fixture
-def world_subtree_sync_run(tmp_path):
-    mono = tmp_path / "mono"
-    mono.mkdir()
-    _git(mono, "init", "-q", "-b", "main")
-    _identity(mono)
-    _commit_subtree_sync_run(mono, {"sub/a.py": "a = 1\n", "top.py": "x = 1\n"}, "one")
-    _commit_subtree_sync_run(mono, {"sub/b.py": "b = 2\n"}, "two")
-    child = tmp_path / "child.git"
-    _git(tmp_path, "init", "-q", "--bare", "-b", "trunk", str(child))
-    return {"mono": mono, "child": child, "tmp": tmp_path}
+def world_subtree_sync_run(world_subtree, tmp_path):
+    _commit(world_subtree["mono"], {"sub/b.py": "b = 2\n"}, "two")
+    return {**world_subtree, "tmp": tmp_path}
 
 
 def _seed_child(world):
@@ -3619,13 +3567,13 @@ def _added_world(tmp_path, squash):
     _git(tmp_path, "clone", "-q", str(child), str(work))
     _identity(work)
     _git(work, "checkout", "-q", "-b", "trunk")
-    _commit_subtree_sync_run(work, {"a.py": "a = 1\n"}, "child one")
+    _commit(work, {"a.py": "a = 1\n"}, "child one")
     _git(work, "push", "-q", "origin", "HEAD:trunk")
     mono = tmp_path / "mono"
     mono.mkdir()
     _git(mono, "init", "-q", "-b", "main")
     _identity(mono)
-    _commit_subtree_sync_run(mono, {"top.py": "x = 1\n"}, "mono one")
+    _commit(mono, {"top.py": "x = 1\n"}, "mono one")
     _git(mono, "subtree", "add", "-q", "--prefix=sub", *(["--squash"] if squash else []), str(child), "trunk")
     return {"mono": mono, "child": child, "work": work, "tmp": tmp_path}
 
@@ -3635,7 +3583,7 @@ def _added_world(tmp_path, squash):
 def test_pull_plan_then_write_verifies(tmp_path, squash):
     world_subtree_sync_run = _added_world(tmp_path, squash)
     work = world_subtree_sync_run["work"]
-    _commit_subtree_sync_run(work, {"c.py": "c = 3\n"}, "child change\n\nSubtree-Split: " + "0" * 40 + " " + "1" * 40 + " sub")
+    _commit(work, {"c.py": "c = 3\n"}, "child change\n\nSubtree-Split: " + "0" * 40 + " " + "1" * 40 + " sub")
     _git(work, "push", "-q", "origin", "HEAD:trunk")
     tip = _git(work, "rev-parse", "HEAD")
     head_before = _git(world_subtree_sync_run["mono"], "rev-parse", "HEAD")
