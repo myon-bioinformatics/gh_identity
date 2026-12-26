@@ -5083,8 +5083,13 @@ def public_github_repository_check(repository, commit, *, branch="main", source=
             "commit": commit.lower(), "branch": branch, "atom": atom, "source": file_row, "ok": ok}
 
 
-def _remote_file(repository, path, commit, transport="auto", timeout=30, max_bytes=8 * 1024 * 1024):
-    """Bytes of repository@commit:path via raw.githubusercontent.com, else the contents API (read-only)."""
+def remote_file_bytes(repository, path, commit, transport="auto", timeout=30, max_bytes=8 * 1024 * 1024):
+    """Read exact file bytes via raw.githubusercontent.com, falling back to the Contents API.
+
+    For immutable source staging, supply a full commit SHA and compare
+    git_blob_sha(result) with the caller\'s expected blob SHA before use.
+    Explicit/injected transports and existing acquisition limits are respected.
+    """
     r = repo(repository)
     clean = _vendor_path(path)
     if (transport == "auto" and request is _DEFAULT_REQUEST
@@ -5124,7 +5129,7 @@ def remote_file(repository, path, ref="main", *, max_bytes=1_000_000, transport=
     if type(max_bytes) is not int or not 1 <= max_bytes <= 10_000_000:
         raise ValueError("max_bytes must be 1..10000000")
     commit = ref.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", ref) else resolve_ref(r, ref, transport=transport, timeout=timeout)["sha"]
-    data = _remote_file(r, clean, commit, transport=transport, timeout=timeout, max_bytes=max_bytes)
+    data = remote_file_bytes(r, clean, commit, transport=transport, timeout=timeout, max_bytes=max_bytes)
     binary = b"\x00" in data
     text = None
     if not binary:

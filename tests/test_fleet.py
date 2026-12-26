@@ -1080,12 +1080,12 @@ def _api_file_payload(body):
 
 
 @pytest.mark.usefixtures('no_live_http')
-def test_remote_file_raw_success_skips_api():
-    body = b"from raw\n"
+@pytest.mark.parametrize("body", [b"from raw\n", b"\x00\xff\r\n"])
+def test_remote_file_raw_success_skips_api(body):
     with patch.object(g, "public_github_raw_bytes", return_value=body) as raw, \
          patch.object(g, "_url") as req, \
          patch.object(g, "gh_available", return_value=False):
-        assert g._remote_file("o/up", "mod.py", COMMIT) == body
+        assert g.remote_file_bytes("o/up", "mod.py", COMMIT) == body
     raw.assert_called_once()
     req.assert_not_called()
 
@@ -1096,7 +1096,7 @@ def test_remote_file_branch_ref_skips_raw_uses_api():
     meta, blob = _api_file_payload(body)
     with patch.object(g, "public_github_raw_bytes") as raw, \
          patch.object(g, "request", side_effect=[meta, blob]) as req:
-        assert g._remote_file("o/up", "mod.py", "main") == body
+        assert g.remote_file_bytes("o/up", "mod.py", "main") == body
     raw.assert_not_called()
     assert req.call_count == 2
 
@@ -1105,13 +1105,13 @@ def test_remote_file_branch_ref_skips_raw_uses_api():
 @pytest.mark.parametrize("raw_code", [
     "permission_or_rate_limit", "rate_limit", "server_error", "operation_timeout", "transport_error", "not_found_or_inaccessible",
 ])
-def test_remote_file_raw_errors_fallback_to_api(raw_code):
-    body = b"v\n"
+@pytest.mark.parametrize("body", [b"v\n", b"\x00\xff\r\n"])
+def test_remote_file_raw_errors_fallback_to_api(raw_code, body):
     meta, blob = _api_file_payload(body)
     with patch.object(g, "public_github_raw_bytes", side_effect=g.Error(raw_code)), \
          patch.object(g, "_url", side_effect=[meta, blob]) as req, \
          patch.object(g, "gh_available", return_value=False):
-        assert g._remote_file("o/up", "mod.py", COMMIT) == body
+        assert g.remote_file_bytes("o/up", "mod.py", COMMIT) == body
     assert req.call_count == 2
 
 
@@ -1121,7 +1121,7 @@ def test_remote_file_raw_404_api_403_is_permission():
          patch.object(g, "_url", side_effect=g.Error("permission_or_rate_limit")), \
          patch.object(g, "gh_available", return_value=False):
         with pytest.raises(g.Error) as exc:
-            g._remote_file("o/up", "mod.py", COMMIT)
+            g.remote_file_bytes("o/up", "mod.py", COMMIT)
     assert exc.value.code == "permission_or_rate_limit"
 
 
@@ -1131,7 +1131,7 @@ def test_remote_file_raw_404_api_404_is_not_found():
          patch.object(g, "_url", side_effect=g.Error("not_found_or_inaccessible")), \
          patch.object(g, "gh_available", return_value=False):
         with pytest.raises(g.Error) as exc:
-            g._remote_file("o/up", "mod.py", COMMIT)
+            g.remote_file_bytes("o/up", "mod.py", COMMIT)
     assert exc.value.code == "not_found_or_inaccessible"
 
 
@@ -1305,7 +1305,7 @@ def test_remote_file_injected_request_wins_over_successful_raw(transport, inject
     handler = MagicMock(side_effect=[meta, blob])
     context = g.request_stub(handler) if injection == "stub" else patch.object(g, "request", handler)
     with patch.object(g, "public_github_raw_bytes", return_value=b"wrong raw body") as raw, context:
-        assert g._remote_file("o/private", "mod.py", COMMIT, transport, 7) == body
+        assert g.remote_file_bytes("o/private", "mod.py", COMMIT, transport, 7) == body
     raw.assert_not_called()
     assert handler.call_count == 2
     for call in handler.call_args_list:
@@ -1320,7 +1320,7 @@ def test_remote_file_explicit_transport_never_tries_raw(transport, backend):
     meta, blob = _api_file_payload(body)
     with patch.object(g, "public_github_raw_bytes", return_value=b"wrong") as raw, \
          patch.object(g, backend, side_effect=[meta, blob]) as send:
-        assert g._remote_file("o/private", "mod.py", COMMIT, transport) == body
+        assert g.remote_file_bytes("o/private", "mod.py", COMMIT, transport) == body
     raw.assert_not_called()
     assert send.call_count == 2
 
@@ -1332,7 +1332,7 @@ def test_remote_file_injected_errors_do_not_escape_to_network(code, injection):
     handler = MagicMock(side_effect=g.Error(code))
     context = g.request_stub(handler) if injection == "stub" else patch.object(g, "request", handler)
     with context, pytest.raises(g.Error) as exc:
-        g._remote_file("o/private", "mod.py", COMMIT)
+        g.remote_file_bytes("o/private", "mod.py", COMMIT)
     assert exc.value.code == code
     handler.assert_called_once()
 
@@ -1342,9 +1342,9 @@ def test_remote_file_stub_reset_restores_public_raw():
     body = b"api\n"
     meta, blob = _api_file_payload(body)
     with g.request_stub(MagicMock(side_effect=[meta, blob])):
-        assert g._remote_file("o/private", "mod.py", COMMIT) == body
+        assert g.remote_file_bytes("o/private", "mod.py", COMMIT) == body
     with patch.object(g, "public_github_raw_bytes", return_value=b"public") as raw:
-        assert g._remote_file("o/up", "mod.py", COMMIT) == b"public"
+        assert g.remote_file_bytes("o/up", "mod.py", COMMIT) == b"public"
     raw.assert_called_once()
 
 
@@ -1354,7 +1354,7 @@ def test_remote_file_nonfallback_raw_errors_propagate(code):
     with patch.object(g, "public_github_raw_bytes", side_effect=g.Error(code)), \
          patch.object(g, "_url") as api:
         with pytest.raises(g.Error) as exc:
-            g._remote_file("o/up", "mod.py", COMMIT)
+            g.remote_file_bytes("o/up", "mod.py", COMMIT)
     assert exc.value.code == code
     api.assert_not_called()
 
@@ -1369,7 +1369,7 @@ def test_remote_file_private_repository_uses_authenticated_api_after_raw_failure
          patch.object(g, "gh_available", return_value=False), \
          patch.object(g, "token", return_value="fixture-token"), \
          patch.object(g, "_process", side_effect=replies) as worker:
-        assert g._remote_file("o/private", "mod.py", COMMIT) == body
+        assert g.remote_file_bytes("o/private", "mod.py", COMMIT) == body
     raw.assert_called_once()
     assert worker.call_count == 2
     for call in worker.call_args_list:
@@ -2155,7 +2155,7 @@ def test_remote_file_encoding_none_retains_verified_blob_fallback():
             "encoding": "none", "content": ""}
     blob = {"encoding": "base64", "content": base64.b64encode(body).decode("ascii")}
     with patch.object(g, "request", side_effect=[meta, blob]) as req:
-        assert g._remote_file("o/up", "mod.py", C1, transport="urllib") == body
+        assert g.remote_file_bytes("o/up", "mod.py", C1, transport="urllib") == body
     assert req.call_count == 2
 
 
@@ -2163,13 +2163,13 @@ def test_remote_file_checks_blob_identity():
     meta = {"type": "file", "sha": g.git_blob_sha(MOD), "size": len(MOD)}
     good = {"encoding": "base64", "content": base64.b64encode(MOD).decode()}
     with patch.object(g, "request", side_effect=[meta, good]) as req:
-        assert g._remote_file("o/up", "mod.py", C1) == MOD
+        assert g.remote_file_bytes("o/up", "mod.py", C1) == MOD
     assert req.call_args_list[0].args[1] == f"repos/o/up/contents/mod.py?ref={C1}"
     bad = {"encoding": "base64", "content": base64.b64encode(b"other").decode()}
     with patch.object(g, "request", side_effect=[meta, bad]), pytest.raises(g.Error):
-        g._remote_file("o/up", "mod.py", C1)
+        g.remote_file_bytes("o/up", "mod.py", C1)
     with pytest.raises(ValueError):
-        g._remote_file("o/up", "../etc", C1)
+        g.remote_file_bytes("o/up", "../etc", C1)
 
 
 # ──── repository_metadata ─────────────────────────────
