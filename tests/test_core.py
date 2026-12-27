@@ -1064,6 +1064,11 @@ def test_gh_actual_pipe_decode(output, expected):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):pass
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '10000')
+        self.end_headers()
+
     def do_GET(self):
         if self.path == '/slow':time.sleep(2)
         status = int(self.path[1:]) if self.path[1:].isdigit() else 200
@@ -1123,6 +1128,12 @@ def test_raw_and_isolated_api_accept_body_without_declared_length(local_http):
     assert g._public_github_get(local_http + '/unknown-length') == b'{"ok":true}'
     with patch.object(g, 'API', local_http), patch.object(g, 'token', return_value=None):
         assert g.request('GET', 'unknown-length', transport='urllib') == {'ok': True}
+
+
+def test_urllib_head_length_is_not_a_body_size(local_http):
+    with patch.object(g, 'API', local_http), patch.object(g, 'token', return_value=None):
+        with g.operation(max_bytes=128):
+            assert g.request('HEAD', 'ok', transport='urllib') is None
 
 
 def test_urllib_response_capacity(local_http):

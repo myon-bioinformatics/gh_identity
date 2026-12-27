@@ -169,7 +169,8 @@ def _http_worker():
  req=urllib.request.Request(spec["url"],data=data,headers=spec["headers"],method=spec["method"])
  try:
   with urllib.request.urlopen(req,timeout=spec["timeout"]) as response:
-   raw=_read_http_body(response,spec["cap"])
+   # HEAD advertises the corresponding GET length but carries no body.
+   raw=b"" if spec["method"].upper()=="HEAD" else _read_http_body(response,spec["cap"])
    sys.stdout.buffer.write(raw)
  except urllib.error.HTTPError as e:
   e.close()
