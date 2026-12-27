@@ -1064,12 +1064,25 @@ def test_gh_actual_pipe_decode(output, expected):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):pass
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '10000')
+        self.end_headers()
+
     def do_GET(self):
         if self.path == '/slow':time.sleep(2)
         status = int(self.path[1:]) if self.path[1:].isdigit() else 200
         body = b'x' * 10000 if self.path == '/large' else b'{"ok":true}'
         self.send_response(status)
-        self.send_header('Content-Length', str(len(body)))
+        if self.path == '/truncated':
+            self.send_header('Content-Length', str(len(body) + 10))
+        elif self.path == '/invalid-length':
+            self.send_header('Content-Length', 'invalid')
+        elif self.path == '/duplicate-length':
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Content-Length', str(len(body) + 1))
+        elif self.path != '/unknown-length':
+            self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         try:self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):pass
@@ -1095,6 +1108,32 @@ def test_real_urllib_worker_and_json(local_http):
 def test_urllib_http_error_mapping(local_http, status, code):
     with patch.object(g, 'API', local_http), patch.object(g, 'token', return_value=None):
         with pytest.raises(g.Error, match=code):g.request('GET', str(status), transport='urllib')
+
+
+@pytest.mark.parametrize('path,code', [
+    ('truncated', 'incomplete_response'),
+    ('invalid-length', 'invalid_response'),
+    ('duplicate-length', 'invalid_response'),
+])
+def test_raw_and_isolated_api_reject_incomplete_http_body(local_http, path, code):
+    # A syntactically valid JSON body is not evidence of complete transport.
+    with pytest.raises(g.Error, match=code):
+        g._public_github_get(local_http + '/' + path)
+    with patch.object(g, 'API', local_http), patch.object(g, 'token', return_value=None):
+        with pytest.raises(g.Error, match=code):
+            g.request('GET', path, transport='urllib')
+
+
+def test_raw_and_isolated_api_accept_body_without_declared_length(local_http):
+    assert g._public_github_get(local_http + '/unknown-length') == b'{"ok":true}'
+    with patch.object(g, 'API', local_http), patch.object(g, 'token', return_value=None):
+        assert g.request('GET', 'unknown-length', transport='urllib') == {'ok': True}
+
+
+def test_urllib_head_length_is_not_a_body_size(local_http):
+    with patch.object(g, 'API', local_http), patch.object(g, 'token', return_value=None):
+        with g.operation(max_bytes=128):
+            assert g.request('HEAD', 'ok', transport='urllib') is None
 
 
 def test_urllib_response_capacity(local_http):

@@ -138,7 +138,29 @@ def _process(argv,payload,timeout,env=None,mutating=False):
 
 _HTTP_CODES={401:3,403:4,404:5,422:6}
 _HTTP_ERRORS={3:"authentication_required",4:"permission_or_rate_limit",5:"not_found_or_inaccessible",
-              6:"rejected",7:"http_error",8:"transport_error",9:"bytes_limit",10:"server_error"}
+              6:"rejected",7:"http_error",8:"transport_error",9:"bytes_limit",10:"server_error",
+              11:"invalid_response",12:"incomplete_response"}
+
+def _read_http_body(response, cap):
+    """Read one complete HTTP body without trusting a malformed length."""
+    lengths = list(response.headers.get_all("Content-Length", []))
+    if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]{1,20}", lengths[0])):
+        raise Error("invalid_response")
+    length = int(lengths[0]) if lengths else None
+    if length is not None and length > cap:
+        raise Error("file_too_large")
+    try:
+        raw = response.read(cap + 1)
+    except http.client.IncompleteRead:
+        raise Error("incomplete_response") from None
+    except http.client.HTTPException:
+        raise Error("invalid_response") from None
+    if length is not None and len(raw) != length:
+        raise Error("incomplete_response")
+    if len(raw) > cap:
+        raise Error("file_too_large")
+    return raw
+
 
 def _http_worker():
  """Private isolated urllib worker, killed by the parent on deadline/overflow."""
@@ -147,13 +169,15 @@ def _http_worker():
  req=urllib.request.Request(spec["url"],data=data,headers=spec["headers"],method=spec["method"])
  try:
   with urllib.request.urlopen(req,timeout=spec["timeout"]) as response:
-   # At most cap+1 bytes are ever retained by this worker.
-   raw=response.read(spec["cap"]+1)
-   if len(raw)>spec["cap"]:return 9
+   # HEAD advertises the corresponding GET length but carries no body.
+   raw=b"" if spec["method"].upper()=="HEAD" else _read_http_body(response,spec["cap"])
    sys.stdout.buffer.write(raw)
  except urllib.error.HTTPError as e:
   e.close()
   return _HTTP_CODES.get(e.code,10 if e.code>=500 else 7)
+ except Error as e:return {"file_too_large":9,"invalid_response":11,"incomplete_response":12}[e.code]
+ except http.client.IncompleteRead:return 12
+ except http.client.HTTPException:return 11
  except (urllib.error.URLError,TimeoutError,OSError):return 8
  return 0
 
@@ -4989,15 +5013,7 @@ def _public_github_get(url, *, timeout=30, max_bytes=8 * 1024 * 1024, accept="*/
                 status = response.getcode()
                 if status != 200:
                     raise status_error(status, attempt)
-                lengths = list(response.headers.get_all("Content-Length", []))
-                if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]{1,20}", lengths[0])):
-                    raise Error("invalid_response")
-                length = int(lengths[0]) if lengths else None
-                if length is not None and length > max_bytes:
-                    raise Error("file_too_large")
-                data = response.read(max_bytes + 1)
-                if length is not None and len(data) != length:
-                    raise Error("incomplete_response")
+                data = _read_http_body(response, max_bytes)
             break
         except urllib.error.HTTPError as exc:
             status = exc.code
@@ -5016,8 +5032,6 @@ def _public_github_get(url, *, timeout=30, max_bytes=8 * 1024 * 1024, accept="*/
             raise Error("invalid_response") from None
         except OSError as exc:
             raise _transport_error(exc) from None
-    if len(data) > max_bytes:
-        raise Error("file_too_large")
     if time.monotonic() >= deadline:
         raise Error("operation_timeout")
     if budget is not None:
