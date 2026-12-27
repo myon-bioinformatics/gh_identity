@@ -62,7 +62,7 @@ not be supplied as CLI arguments. Python `redact` supplies a list or tuple of up
 to 100 nonempty literal strings totaling at most 65,536 UTF-8 bytes. Run/job IDs
 and the explicit attempt are positive identifiers; booleans are rejected. Local
 byte limits are positive integers; timeouts are
-positive finite numbers. Invalid arguments fail before network I/O.
+positive finite numbers of seconds. Invalid arguments fail before network I/O.
 
 #### Identity and scope
 
