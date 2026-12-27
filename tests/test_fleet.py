@@ -1297,6 +1297,40 @@ def test_public_github_get_200_returns_body():
 
 
 @pytest.mark.usefixtures('no_live_http')
+@pytest.mark.parametrize("headers,body,cap,expected", [
+    (b"Content-Length: 3\r\n", b"abc", 8, b"abc"),
+    (b"Content-Length: 0\r\n", b"", 8, b""),
+    (b"", b"abc", 8, b"abc"),
+    (b"Content-Length: 10\r\n", b"abc", 16, "incomplete_response"),
+    (b"Content-Length: invalid\r\n", b"abc", 8, "invalid_response"),
+    (b"Content-Length: -1\r\n", b"abc", 8, "invalid_response"),
+    (b"Content-Length: 3\r\nContent-Length: 4\r\n", b"abc", 8, "invalid_response"),
+    (b"Content-Length: 10\r\n", b"abc", 8, "file_too_large"),
+    (b"", b"123456789", 8, "file_too_large"),
+    (b"Transfer-Encoding: chunked\r\n", b"3\r\nabc\r\n0\r\n\r\n", 8, b"abc"),
+    (b"Transfer-Encoding: chunked\r\n", b"3\r\nab", 8, "incomplete_response"),
+])
+def test_public_github_get_response_completeness(headers, body, cap, expected):
+    import http.client
+
+    class Socket:
+        def makefile(self, *args, **kwargs):
+            return io.BytesIO(b"HTTP/1.1 200 OK\r\n" + headers + b"\r\n" + body)
+
+    response = http.client.HTTPResponse(Socket())
+    response.begin()
+    url = "https://raw.githubusercontent.com/o/r/sha/f"
+    with patch("urllib.request.urlopen", return_value=response) as get:
+        if isinstance(expected, bytes):
+            assert g._public_github_get(url, max_bytes=cap) == expected
+        else:
+            with pytest.raises(g.Error) as exc:
+                g._public_github_get(url, max_bytes=cap)
+            assert exc.value.code == expected
+    get.assert_called_once()
+
+
+@pytest.mark.usefixtures('no_live_http')
 @pytest.mark.parametrize("transport", ["auto", "gh", "urllib"])
 @pytest.mark.parametrize("injection", ["stub", "replacement"])
 def test_remote_file_injected_request_wins_over_successful_raw(transport, injection):

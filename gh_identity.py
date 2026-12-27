@@ -4989,7 +4989,15 @@ def _public_github_get(url, *, timeout=30, max_bytes=8 * 1024 * 1024, accept="*/
                 status = response.getcode()
                 if status != 200:
                     raise status_error(status, attempt)
+                lengths = list(response.headers.get_all("Content-Length", []))
+                if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]{1,20}", lengths[0])):
+                    raise Error("invalid_response")
+                length = int(lengths[0]) if lengths else None
+                if length is not None and length > max_bytes:
+                    raise Error("file_too_large")
                 data = response.read(max_bytes + 1)
+                if length is not None and len(data) != length:
+                    raise Error("incomplete_response")
             break
         except urllib.error.HTTPError as exc:
             status = exc.code
@@ -5002,6 +5010,10 @@ def _public_github_get(url, *, timeout=30, max_bytes=8 * 1024 * 1024, accept="*/
             if delay is None or deadline - time.monotonic() <= delay:
                 raise status_error(status, attempt) from None
             time.sleep(delay)
+        except http.client.IncompleteRead:
+            raise Error("incomplete_response") from None
+        except http.client.HTTPException:
+            raise Error("invalid_response") from None
         except OSError as exc:
             raise _transport_error(exc) from None
     if len(data) > max_bytes:
