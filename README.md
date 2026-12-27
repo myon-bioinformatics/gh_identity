@@ -229,7 +229,7 @@ The observation helper requires a unique matching job, matching run/attempt and 
 # RUN_ID and JOB_ID are numeric; select an exact attempt explicitly.
 python gh_identity.py job-log OWNER/REPO RUN_ID JOB_ID --attempt 2
 
-# Separate the log-body cap from the whole operation's byte/time budget.
+# Separate the log-body cap from the whole operation's byte/time budget (--timeout in seconds).
 # PRIVATE_VALUE is an already-set environment variable; its value stays off argv.
 python gh_identity.py job-log OWNER/REPO RUN_ID JOB_ID --attempt 2 \
   --log-bytes 500000 --max-bytes 3000000 --timeout 20 \
@@ -246,7 +246,7 @@ observation = GHI.job_log(
     max_bytes=500_000,
     redact=(os.environ["PRIVATE_VALUE"],),
     transport="auto",
-    timeout=20,
+    timeout=20,  # seconds
 )
 if observation["complete"]:
     # Decide where to send the sanitized text; the API creates no log file.
@@ -412,14 +412,14 @@ message identifies a bounded public request URL, HTTP status and attempt count;
 credentials, query, fragment and response body are omitted.
 
 ```python
-with GHI.operation(max_pages=20, max_items=2000, max_bytes=2000000, timeout=15):
+with GHI.operation(max_pages=20, max_items=2000, max_bytes=2000000, timeout=15):  # timeout in seconds
     checks = GHI.checks_for_sha("OWNER/REPO", sha)
     comments = GHI.comments("OWNER/REPO", 9, last=5)
 ```
 
 Explicit scopes share limits across multiple calls and cannot be nested. CLI
 flags `--max-pages`, `--max-items`, `--max-bytes`, and `--timeout` accept the same
-limits before or after the command. Counts must be positive integers; time must
+limits before or after the command. Counts must be positive integers; time (seconds) must
 be positive and finite. Budget exhaustion raises `Error` with `pages_limit`,
 `items_limit`, `bytes_limit`, or `operation_timeout` (CLI exit 2), never a complete
 or green partial result. Once exceeded, a budget stays failed until its scope
@@ -746,7 +746,7 @@ checkout or source execution. A nonempty complete inventory is required
 for an absence claim; binary blobs and symlink targets as stored in Git
 are included, gitlinks/LFS payloads remain unobserved, archive payloads
 are not decompressed. `--blob-bytes` bounds each buffered batch and
-`--git-timeout` bounds each repository. A complete record with matches is
+`--git-timeout` (seconds) bounds each repository. A complete record with matches is
 not a pass for a retirement policy; classify the matched paths separately.
 
 The observations never fetch, stage, checkout, reset, commit or push. Git optional
@@ -1555,7 +1555,7 @@ pushed branch has no `branch.<b>.remote/merge` or fetch refspec, so tools report
 unpushed; it plans the config (as `git-work` does) and applies it only with `--write`.
 `fleet-checks` ignores `copilot-pull-request-reviewer` by default (`--ignore NAME` to
 change), keeps failure/warning annotations and drops runner notices; exit 0 green,
-1 failed, 3 still pending. With `--wait`, each poll runs in its own operation budget
+1 failed, 3 still pending. With `--wait` (seconds), each poll runs in its own operation budget
 (the global `--timeout` sets the per-poll limit; other limit flags such as
 `--max-pages` are rejected with exit code 2). Without `--wait`, one shared scope
 applies as for other commands. `fleet-pr` reports an open PR instead of opening a
@@ -1576,10 +1576,10 @@ completed failure test (3.12)
 ```
 
 Resolves each PR's head SHA once, then polls the check-runs of every unsettled PR
-together until all are settled (at least one check, all completed) or `--wait`
-runs out. Check names matching `--ignore` (default `(?i)copilot`; `--ignore ''`
+together (every `--interval` seconds) until all are settled (at least one check, all completed) or `--wait`
+seconds run out. Check names matching `--ignore` (default `(?i)copilot`; `--ignore ''`
 keeps all) are dropped before judging. One line per PR, then up to `--show`
-(default 5) checks that are not success/skipped/neutral. `--delay` sleeps before
+(default 5) checks that are not success/skipped/neutral. `--delay` sleeps that many seconds before
 the first poll so freshly pushed CI can register. Targets: `OWNER/REPO#N`,
 `OWNER/REPO N [N...]`, or `REPO#N` / `REPO N` with `--owner`. Exit 0 all green,
 1 failed or error, 3 still pending. Every request is its own bounded operation
@@ -1773,7 +1773,7 @@ The regression checks two mocked repository responses, one ignore iteration per
 repository, unchanged retained counts and exactly two checks_for_sha calls.
 The benchmark measures only the two filter expressions on synthetic 5000 checks
 and 1000 ignored names, verifies output equality, and alternates seven timing
-samples after warmup. CPython 3.12.14/Linux: median 59.935 → 0.242 ms.
+samples after warmup. CPython 3.12.14/Linux: median 59.935 ms → 0.242 ms.
 Raw evidence is in the TOON below. This intentionally large ignore
 list is not representative of the small default list; no end-to-end audit, memory,
 CI or build-time improvement is claimed. Full pytest runs in CI.
