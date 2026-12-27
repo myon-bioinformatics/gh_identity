@@ -18,7 +18,7 @@ enlargement. A and B retain their full detail to expose small-size limitations;
 C is the compact default. Its 16px PNG uses a pixel-aligned variant with wider
 openings in the hash; the 32/64px PNGs retain the full-size master.
 
-| Concept | 64 × 64 | 32 × 32 | 16 × 16 |
+| Concept | 64 × 64 px | 32 × 32 px | 16 × 16 px |
 | --- | --- | --- | --- |
 | A | ![Concept A at 64 pixels](../assets/branding/concept-a-64.png) | ![Concept A at 32 pixels](../assets/branding/concept-a-32.png) | ![Concept A at 16 pixels](../assets/branding/concept-a-16.png) |
 | B | ![Concept B at 64 pixels](../assets/branding/concept-b-64.png) | ![Concept B at 32 pixels](../assets/branding/concept-b-32.png) | ![Concept B at 16 pixels](../assets/branding/concept-b-16.png) |

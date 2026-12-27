@@ -1307,7 +1307,7 @@ python gh_identity.py wait-checks OWNER/REPO SHA [--interval 60] [--wait-timeout
 
 Polls the check-runs of one SHA (the first poll is immediate, then every
 `--interval` seconds, 5-600) until the state is `green` or `failed`, or until
-`--wait-timeout` (max 3600). Each poll is its own bounded operation; the global
+`--wait-timeout` (max 3600 seconds). Each poll is its own bounded operation; the global
 `--timeout` bounds one poll. Progress goes to stderr, one block per poll:
 
 ```text
@@ -1408,7 +1408,7 @@ identify, `null` means none), `license_name`, `stars`, `forks`, `watchers`, `ope
 | `community` | GitHub's community health percentage and which files exist (README, LICENSE, CONTRIBUTING, ...) | 1 |
 | `releases` | same as the `releases` command | 2 |
 
-`stale` means no push for more than `--stale-days` (default 365). A section that cannot be
+`stale` means no push for more than `--stale-days` (default 365 days). A section that cannot be
 read is `{"error": CODE}` and the command still succeeds, so one exhausted quota does not
 hide the facts already read. `releases` reports `latest` as the newest published,
 non-prerelease row among those fetched; `complete` is false when a list filled `--limit`.
