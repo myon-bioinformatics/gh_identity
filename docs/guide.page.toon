@@ -57,9 +57,9 @@ blocks[3]:
                     blocks[1]{type,text}:
                       output,$ python gh_identity.py commit-classify OWNER/REPO SHA --exact --text
           - type: section
-            title: 🐍 Python から呼ぶ
+            title: ❓ サブコマンド一覧
             blocks[1]{type,text}:
-              output,python gh_identity.py --help   # サブコマンド一覧
+              output,python gh_identity.py --help
       - label: 🔬 検証ガイド
         blocks[1]:
           - type: runbook
