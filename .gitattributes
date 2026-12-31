@@ -1,0 +1,4 @@
+# Vendor copies are pinned by digest in vendor.lock.json: never let a Windows
+# checkout rewrite their line endings (CRLF would break the digest check).
+vendor/** -text
+AGENTS.md -text
