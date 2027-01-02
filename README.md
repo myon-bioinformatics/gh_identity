@@ -1193,7 +1193,7 @@ python gh_identity.py repo-metadata --repository OWNER/NAME [--root PATH] \
 (`git rev-parse HEAD`), never `GITHUB_SHA`. `--expected-sha` fails with exit
 `2` before anything is written. `--output-dir` writes `repository-metadata.json`
 (pretty) and `.jsonl` (one line). Field rules:
-[docs/repository-metadata.md](docs/repository-metadata.md).
+[利用ガイド / Usage guide の 📐 リポジトリメタデータ](https://myon-bioinformatics.github.io/gh_identity/) / [native TOON source](docs/guide.page.toon).
 
 ## Workflow-scoped run discovery (PR #28)
 
